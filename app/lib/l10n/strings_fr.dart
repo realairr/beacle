@@ -240,6 +240,8 @@ const _fr = <String, String>{
   'methodWgDetail': 'Pas de Tailscale sur le VPS. Le panneau ouvre un tunnel vers UDP 51931.',
   'methodTs': 'Tailscale',
   'methodTsDetail': 'Le VPS doit déjà faire partie du tailnet de cet ordinateur.',
+  'addTsOneCommand': 'Une seule commande : exécute-la sur le VPS en root, puis choisis le serveur ci-dessous pour l’ajouter. Le VPS doit déjà être dans ce tailnet (sudo tailscale up).',
+  'wgOpenPortNote': 'Ouvrez l’UDP 51931 dans le pare-feu du fournisseur (liste de sécurité VCN Oracle, groupe de sécurité AWS, Cloud Firewall Hetzner) pour que le panneau joigne l’agent. L’installeur ouvre ufw / firewalld sur le serveur lui-même.',
   'methodUnavailable': 'Indisponible : {reason}',
   'wgInstallTitle': 'Installer l’agent sur {name}',
   'wgInstallBody': 'À exécuter sur le VPS en root. La commande contient une clé secrète — ne la collez pas dans un ticket ni dans un chat.',

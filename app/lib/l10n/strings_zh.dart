@@ -240,6 +240,8 @@ const _zh = <String, String>{
   'methodWgDetail': 'VPS 上无需 Tailscale。面板会建立到 UDP 51931 的隧道。',
   'methodTs': 'Tailscale',
   'methodTsDetail': 'VPS 必须已经在这台电脑的 tailnet 中。',
+  'addTsOneCommand': '只需一条命令：在 VPS 上以 root 执行，然后在下方选择该服务器即可添加。VPS 必须已加入此 tailnet（sudo tailscale up）。',
+  'wgOpenPortNote': '在服务商防火墙中放行 UDP 51931（Oracle VCN 安全列表、AWS 安全组、Hetzner Cloud Firewall），面板才能连到 agent。安装脚本会自动放行服务器本机的 ufw / firewalld。',
   'methodUnavailable': '不可用：{reason}',
   'wgInstallTitle': '在 {name} 上安装代理程序',
   'wgInstallBody': '在 VPS 上以 root 身份运行。该命令包含密钥 —— 不要粘贴到工单或聊天中。',
