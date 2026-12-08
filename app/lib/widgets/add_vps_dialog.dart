@@ -43,16 +43,25 @@ class _AddServerDialog extends StatefulWidget {
 class _AddServerDialogState extends State<_AddServerDialog> {
   final _name = TextEditingController();
   final _host = TextEditingController();
-  ConnectivityProbe? _probe;
-  String? _method; // wireguard | tailscale
-  bool _pickingMethod = false;
+
+  // WireGuard is the default. The Tailscale switch only lists tailnet
+  // devices that are not already added as a server.
+  bool _useTailscale = false;
   bool _busy = false;
   String? _error;
+
+  // WireGuard flow: create entry first, then show its one-time command.
   Vps? _created;
   String? _installCmd;
   bool _waiting = false;
   bool _timedOut = false;
   bool _online = false;
+
+  // Tailscale flow: devices not yet in Beacle.
+  bool _tsLoading = false;
+  List<TailscaleDevice>? _tsDevices;
+  String? _tsError;
+  String? _tsAdding;
 
   @override
   void dispose() {
@@ -61,34 +70,12 @@ class _AddServerDialogState extends State<_AddServerDialog> {
     super.dispose();
   }
 
-  Future<void> _check() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-      _probe = null;
-      _method = null;
-      _pickingMethod = false;
-    });
-    try {
-      final p = await context.read<AppState>().api.probeConnectivity(_host.text.trim());
-      if (!mounted) return;
-      setState(() {
-        _probe = p;
-        _method = p.recommended;
-        _busy = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = '$e';
-      });
-    }
-  }
-
-  bool get _wgOk => _probe?.wireguardOk == true;
-
   Future<void> _createWireGuard() async {
+    final host = _host.text.trim();
+    if (host.isEmpty) {
+      setState(() => _error = context.l.t('addServerHostHint'));
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -96,11 +83,11 @@ class _AddServerDialogState extends State<_AddServerDialog> {
     final state = context.read<AppState>();
     try {
       state.onUserAction();
-      final name = _name.text.trim().isEmpty ? _host.text.trim() : _name.text.trim();
+      final name = _name.text.trim().isEmpty ? host : _name.text.trim();
       final vps = await state.api.createVps(
         name: name,
         transport: 'wireguard',
-        publicIp: _probe?.ip.isNotEmpty == true ? _probe!.ip : _host.text.trim(),
+        publicIp: host,
       );
       final cmd = await state.api.wireGuardInstallCommand(vps.id);
       if (!mounted) return;
@@ -135,100 +122,79 @@ class _AddServerDialogState extends State<_AddServerDialog> {
     if (mounted) setState(() { _waiting = false; _timedOut = true; });
   }
 
-  Future<void> _pickTailscale() async {
-    final state = context.read<AppState>();
-    List<TailscaleDevice> devices;
+  Future<void> _loadTailscaleDevices() async {
+    setState(() {
+      _tsLoading = true;
+      _tsError = null;
+    });
     try {
-      devices = await state.api.tailscaleDevices();
+      final devices = await context.read<AppState>().api.tailscaleDevices();
+      if (!mounted) return;
+      setState(() {
+        _tsDevices = devices;
+        _tsLoading = false;
+      });
     } catch (e) {
-      setState(() => _error = e is ApiException && e.status == 503 ? tailscaleNotOnPc : '$e');
-      return;
+      if (!mounted) return;
+      setState(() {
+        _tsLoading = false;
+        _tsError = e is ApiException && e.status == 503 ? tailscaleNotOnPc : '$e';
+      });
     }
-    if (!mounted) return;
-    final picked = await showDialog<TailscaleDevice>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: BeacleColors.glassHi,
-        title: Text(context.l.t('methodTs')),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              tailscaleRequirementBanner(),
-              const SizedBox(height: 14),
-              if (devices.where((d) => !d.self).isEmpty)
-                Text(tailscaleNoPeers,
-                    style: TextStyle(fontSize: 12, color: BeacleColors.textDim, height: 1.45))
-              else
-                SmoothListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final d in devices.where((x) => !x.self))
-                      ListTile(
-                        title: Text(d.name, style: const TextStyle(fontSize: 13)),
-                        subtitle: Text(
-                          [
-                            if (d.ips.isNotEmpty) d.ips.first,
-                            if (!d.online) context.l.t('svcOfflineLower'),
-                            d.os,
-                          ].where((s) => s.isNotEmpty).join(' · '),
-                          style: TextStyle(fontSize: 11, fontFamily: 'Consolas', color: BeacleColors.textDim),
-                        ),
-                        onTap: () => Navigator.pop(ctx, d),
-                      ),
-                  ],
-                ),
-            ],
-          ),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(context.l.t('cancel')))],
-      ),
-    );
-    if (picked == null || !mounted) return;
-    final ip = picked.ips.isNotEmpty ? picked.ips.first : '';
+  }
+
+  List<TailscaleDevice> _newDevices(List<TailscaleDevice> all) {
+    final vpsList = context.read<AppState>().vpsList;
+    final knownNames = <String>{};
+    final knownIps = <String>{};
+    for (final v in vpsList) {
+      if (v.tailscaleName.isNotEmpty) knownNames.add(v.tailscaleName.toLowerCase());
+      if (v.name.isNotEmpty) knownNames.add(v.name.toLowerCase());
+      if (v.host.isNotEmpty) knownIps.add(v.host);
+      if (v.publicIp.isNotEmpty) knownIps.add(v.publicIp);
+    }
+    return all.where((d) {
+      if (d.self) return false;
+      if (knownNames.contains(d.name.toLowerCase())) return false;
+      for (final ip in d.ips) {
+        if (knownIps.contains(ip)) return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  Future<void> _addTailscaleDevice(TailscaleDevice d) async {
+    setState(() {
+      _tsAdding = d.name;
+      _error = null;
+    });
+    final state = context.read<AppState>();
     try {
       state.onUserAction();
-      await state.api.createVps(name: picked.name, tailscaleName: picked.name, tailscaleIp: ip);
+      final ip = d.ips.isNotEmpty ? d.ips.first : '';
+      await state.api.createVps(name: d.name, tailscaleName: d.name, tailscaleIp: ip);
       await state.refreshAll();
       if (!mounted) return;
+      setState(() {
+        _tsAdding = null;
+        _tsDevices = _tsDevices?.where((x) => x.name != d.name).toList();
+      });
       await showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: BeacleColors.glassHi,
-          title: Text(context.l.f('wgInstallTitle', {'name': picked.name})),
+          title: Text(context.l.f('wgInstallTitle', {'name': d.name})),
           content: const SizedBox(width: 520, child: AddVpsCommand()),
           actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(context.l.t('close')))],
         ),
       );
-      if (mounted) Navigator.pop(context);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (!mounted) return;
+      setState(() {
+        _tsAdding = null;
+        _error = '$e';
+      });
     }
-  }
-
-  Widget _methodTile(String id, String title, String detail, {String? blocked}) {
-    final selected = _method == id;
-    final enabled = blocked == null;
-    return Opacity(
-      opacity: enabled ? 1 : 0.45,
-      child: ListTile(
-        enabled: enabled,
-        selected: selected,
-        title: Text(title, style: const TextStyle(fontSize: 13)),
-        subtitle: Text(
-          blocked != null ? context.l.f('methodUnavailable', {'reason': blocked}) : detail,
-          style: TextStyle(fontSize: 11, color: BeacleColors.textDim, height: 1.35),
-        ),
-        onTap: !enabled || selected
-            ? null
-            : () => setState(() {
-                  _method = id;
-                  _pickingMethod = false;
-                }),
-      ),
-    );
   }
 
   @override
@@ -243,73 +209,126 @@ class _AddServerDialogState extends State<_AddServerDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (_created == null) ...[
-              TextField(
-                controller: _name,
-                decoration: InputDecoration(labelText: l.t('addServerName'), isDense: true),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _host,
-                decoration: InputDecoration(
-                  labelText: l.t('addServerHost'),
-                  hintText: l.t('addServerHostHint'),
-                  isDense: true,
-                ),
-                onSubmitted: (_) => _busy ? null : _check(),
-              ),
-              const SizedBox(height: 12),
-              SmallButton(_busy ? l.t('addChecking') : l.t('addCheck'),
-                  icon: Icons.search, onPressed: _busy ? null : _check),
-              if (_probe != null) ...[
-                const SizedBox(height: 12),
-                Text('${_probe!.ip} · ${_probe!.ipClass}${_probe!.reason.isNotEmpty ? ' · ${_probe!.reason}' : ''}',
-                    style: TextStyle(fontSize: 12, fontFamily: 'Consolas', color: BeacleColors.textDim)),
-                if (!_probe!.pingOk)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(l.t('pingWarn'),
-                        style: TextStyle(fontSize: 11, color: BeacleColors.warn, height: 1.35)),
+            Row(
+              children: [
+                Text(
+                  'WireGuard',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _useTailscale ? BeacleColors.textDim : null,
                   ),
-                const SizedBox(height: 10),
-                if (_pickingMethod) ...[
-                  Text(l.t('methodTitle'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                  _methodTile('wireguard', l.t('methodWg'), l.t('methodWgDetail'),
-                      blocked: _wgOk ? null : (_probe!.reason.isEmpty ? l.t('probeCgnat') : _probe!.reason)),
-                  _methodTile('tailscale', l.t('methodTs'), l.t('methodTsDetail')),
-                ] else ...[
-                  Text(_method == 'tailscale' ? l.t('methodTs') : l.t('methodWg'),
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+                Switch(
+                  value: _useTailscale,
+                  onChanged: (v) {
+                    setState(() {
+                      _useTailscale = v;
+                      _error = null;
+                    });
+                    if (v && _tsDevices == null && !_tsLoading) _loadTailscaleDevices();
+                  },
+                ),
+                Text(
+                  l.t('methodTs'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _useTailscale ? null : BeacleColors.textDim,
+                  ),
+                ),
+                const Spacer(),
+                if (_useTailscale)
                   TextButton(
-                    onPressed: () => setState(() => _pickingMethod = true),
+                    onPressed: _tsLoading ? null : _loadTailscaleDevices,
+                    child: Text(l.t('refresh')),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            if (!_useTailscale) ...[
+              Text(l.t('methodWgDetail'),
+                  style: TextStyle(fontSize: 11, color: BeacleColors.textDim, height: 1.35)),
+              const SizedBox(height: 10),
+              if (_created == null) ...[
+                TextField(
+                  controller: _name,
+                  decoration: InputDecoration(labelText: l.t('addServerName'), isDense: true),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _host,
+                  decoration: InputDecoration(
+                    labelText: l.t('addServerHost'),
+                    hintText: l.t('addServerHostHint'),
+                    isDense: true,
+                  ),
+                  onSubmitted: (_) => _busy ? null : _createWireGuard(),
+                ),
+              ] else ...[
+                Text(l.t('wgInstallBody'),
+                    style: TextStyle(fontSize: 12, color: BeacleColors.textDim, height: 1.45)),
+                const SizedBox(height: 10),
+                if (_installCmd != null) SecretCopyField(_installCmd!),
+                const SizedBox(height: 10),
+                if (_waiting)
+                  Row(children: [
+                    const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    const SizedBox(width: 8),
+                    Text(l.t('wgWaiting'), style: TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+                  ]),
+                if (_online) Text(l.t('wgConnected'), style: TextStyle(fontSize: 12, color: BeacleColors.ok)),
+                if (_timedOut) ...[
+                  Text(l.t('wgTimeout'), style: TextStyle(fontSize: 12, color: BeacleColors.err, height: 1.4)),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _created = null;
+                      _installCmd = null;
+                      _timedOut = false;
+                    }),
                     child: Text(l.t('tryAnotherWay')),
                   ),
                 ],
               ],
             ] else ...[
-              Text(l.t('wgInstallBody'),
-                  style: TextStyle(fontSize: 12, color: BeacleColors.textDim, height: 1.45)),
-              const SizedBox(height: 10),
-              if (_installCmd != null) SecretCopyField(_installCmd!),
-              const SizedBox(height: 10),
-              if (_waiting)
-                Row(children: [
-                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                  const SizedBox(width: 8),
-                  Text(l.t('wgWaiting'), style: TextStyle(fontSize: 12, color: BeacleColors.textDim)),
-                ]),
-              if (_online) Text(l.t('wgConnected'), style: TextStyle(fontSize: 12, color: BeacleColors.ok)),
-              if (_timedOut) ...[
-                Text(l.t('wgTimeout'), style: TextStyle(fontSize: 12, color: BeacleColors.err, height: 1.4)),
-                TextButton(
-                  onPressed: () => setState(() {
-                    _created = null;
-                    _installCmd = null;
-                    _timedOut = false;
-                    _pickingMethod = true;
-                  }),
-                  child: Text(l.t('tryAnotherWay')),
-                ),
+              tailscaleRequirementBanner(),
+              const SizedBox(height: 12),
+              if (_tsLoading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+                )
+              else if (_tsError != null)
+                Text(_tsError!, style: TextStyle(fontSize: 12, color: BeacleColors.err, height: 1.4))
+              else if (_tsDevices != null) ...[
+                Builder(builder: (ctx) {
+                  final fresh = _newDevices(_tsDevices!);
+                  if (fresh.isEmpty) {
+                    return Text(tailscaleNoPeers,
+                        style: TextStyle(fontSize: 12, color: BeacleColors.textDim, height: 1.45));
+                  }
+                  return SmoothListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final d in fresh)
+                        ListTile(
+                          title: Text(d.name, style: const TextStyle(fontSize: 13)),
+                          subtitle: Text(
+                            [
+                              if (d.ips.isNotEmpty) d.ips.first,
+                              if (!d.online) l.t('svcOfflineLower'),
+                              d.os,
+                            ].where((s) => s.isNotEmpty).join(' · '),
+                            style: TextStyle(fontSize: 11, fontFamily: 'Consolas', color: BeacleColors.textDim),
+                          ),
+                          trailing: _tsAdding == d.name
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.add, size: 18),
+                          onTap: _tsAdding != null ? null : () => _addTailscaleDevice(d),
+                        ),
+                    ],
+                  );
+                }),
               ],
             ],
             if (_error != null) ...[
@@ -321,16 +340,14 @@ class _AddServerDialogState extends State<_AddServerDialog> {
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: Text(l.t('cancel'))),
-        if (_created == null && _probe != null && !_pickingMethod)
-          SmallButton(l.t('addVps'), icon: Icons.add, onPressed: _busy
-              ? null
-              : () {
-                  if (_method == 'tailscale') {
-                    _pickTailscale();
-                  } else if (_wgOk) {
-                    _createWireGuard();
-                  }
-                }),
+        if (!_useTailscale && _created == null)
+          SmallButton(l.t('addVps'),
+              icon: Icons.add,
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _createWireGuard();
+                    }),
         if (_online) TextButton(onPressed: () => Navigator.pop(context), child: Text(l.t('close'))),
       ],
     );
