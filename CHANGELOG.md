@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.9 — 2026-12-08
+
+### Added
+
+- **Add server rework** — the dialog shows the install command directly.
+  WireGuard is the default; a Tailscale switch lists tailnet devices that
+  are not already added, so you pick a missing server instead of typing it.
+
+### Changed
+
+- **Marketplace redesign** — cards use the same colors and buttons as the
+  rest of the panel, two columns in a wide window, one in a narrow one.
+
 ## 2.2.8 — 2026-11-30
 
 ### Added
