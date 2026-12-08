@@ -4,9 +4,10 @@
 
 ### Added
 
-- **Add server rework** — the dialog shows the install command directly.
-  WireGuard is the default; a Tailscale switch lists tailnet devices that
-  are not already added, so you pick a missing server instead of typing it.
+- **Add server rework** — the dialog shows one install command to run on the
+  VPS. WireGuard is the default tab (type name and IP, get the command);
+  the Tailscale tab shows the same one command plus the tailnet devices
+  missing from Beacle. Both remind to open UDP 51931 in the provider firewall.
 
 ### Changed
 
