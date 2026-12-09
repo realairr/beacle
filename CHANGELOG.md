@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.2.10 — 2026-12-09
+
+### Added
+
+- **Overview infrastructure cards** — under CPU, RAM and ping each VPS shows
+  one-hour sparklines: green for CPU, yellow for RAM (history from the
+  backend).
+
+- **Manual map location** — edit a server and set latitude and longitude.
+  While manual placement is on, automatic GeoIP no longer moves the pin.
+
+- **IPv6 public egress** — agents report both IPv4 and IPv6 when available
+  (`api.ipify.org` / `api6.ipify.org`), so IPv6-only VPS (for example GCE
+  free tier or Mikrus) appear on the world map after they register.
+
+### Fixed
+
+- **IPv6-only agents** no longer register with an empty public IP and stay
+  invisible on the map while still counting as online.
+
+- **Tailscale IPv6** (`fd7a:…`) is ignored for GeoIP, same as Tailscale IPv4.
+
+### Changed
+
+- **Agent eco/sleep** — unchanged large snapshots are not resent over the
+  WebSocket; `report_interval_seconds` in `config.json` now slows metrics in
+  eco and sleep; docker, ports and systemd collectors start staggered so idle
+  CPU does not spike when every loop fires at once.
+
+- **Overview UX** — smoother scrolling; a section anchor bar (Status /
+  Attention / Servers / Activity); Settings sits above Connected in the
+  sidebar.
+
+- **README** — notes on IPv6-only installs, map geo, and tuning egress in
+  eco mode.
+
 ## 2.2.9 — 2026-12-08
 
 ### Added

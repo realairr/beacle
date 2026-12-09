@@ -33,7 +33,7 @@
 
 A desktop panel for managing your VPS fleet, so you don't have to juggle SSH sessions across ten terminals anymore. Monitoring, Docker, systemd, reverse proxy, and a map of your infrastructure — all in one app.
 
-**Status: stable** — [2.2.9](https://github.com/realairr/beacle/releases/tag/2.2.9) is out, with builds for Windows, Linux and macOS.
+**Status: stable** — [2.2.10](https://github.com/realairr/beacle/releases/tag/2.2.10) is out, with builds for Windows, Linux and macOS.
 
 ---
 
@@ -192,7 +192,7 @@ Metered egress: with the panel closed, agents stay in **eco** mode. Most egress 
 sha256sum -c SHA256SUMS.txt
 
 # Prove the file was built by this repository's Release workflow
-gh attestation verify ./beacle-setup-2.2.9.exe --repo realairr/beacle
+gh attestation verify ./beacle-setup-2.2.10.exe --repo realairr/beacle
 ```
 
 ### Cut a release (maintainers)
