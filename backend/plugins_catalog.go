@@ -20,7 +20,7 @@ import (
 // Installing goes through the same review as a .zip.
 
 // catalogBase is where the repository's files are served; a seam for tests.
-var catalogBase = "https://raw.githubusercontent.com/c-airr/beacle"
+var catalogBase = "https://raw.githubusercontent.com/realairr/beacle"
 
 var (
 	catalogRefRe  = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)

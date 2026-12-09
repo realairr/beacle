@@ -7,7 +7,7 @@
 #   or Actions → Release → Run workflow
 #
 # Verify after download:
-#   gh attestation verify beacle-setup-0.9.1.exe --repo c-airr/beacle
+#   gh attestation verify beacle-setup-0.9.1.exe --repo realairr/beacle
 #   sha256sum -c SHA256SUMS.txt
 
 name: Release
@@ -317,8 +317,8 @@ jobs:
             sha256sum -c SHA256SUMS.txt
 
             # 2) Provenance attestation (proves the file came from this repo's Release workflow)
-            gh attestation verify ./beacle-setup-${{ needs.meta.outputs.version }}.exe --repo c-airr/beacle
-            gh attestation verify ./beacle-agent-amd64 --repo c-airr/beacle
+            gh attestation verify ./beacle-setup-${{ needs.meta.outputs.version }}.exe --repo realairr/beacle
+            gh attestation verify ./beacle-agent-amd64 --repo realairr/beacle
             ```
 
             ### All assets
@@ -336,7 +336,7 @@ jobs:
             VPS one-liner:
 
             ```bash
-            curl -fsSL https://github.com/c-airr/beacle/releases/latest/download/install_agent.sh \
+            curl -fsSL https://github.com/realairr/beacle/releases/latest/download/install_agent.sh \
               | sudo bash -s -- http://<desktop-tailscale-ip>:9930
             ```
           files: |

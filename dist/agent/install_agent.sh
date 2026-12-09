@@ -4,7 +4,7 @@
 # installs under /opt/beacle-agent and registers a systemd unit.
 #
 # Usage (Tailscale):
-#   curl -fsSL https://github.com/c-airr/beacle/releases/latest/download/install_agent.sh \
+#   curl -fsSL https://github.com/realairr/beacle/releases/latest/download/install_agent.sh \
 #     | sudo bash -s -- http://<desktop-tailscale-ip>:9930
 # Usage (WireGuard, token from the panel's Add server dialog):
 #   curl -fsSL .../install_agent.sh | sudo bash -s -- --wg bcwg1.…
@@ -23,7 +23,7 @@ if [ "${1:-}" = "--wg" ]; then
 else
   BACKEND_URL="${1:-${BEACLE_BACKEND_URL:-}}"
 fi
-BASE="https://github.com/c-airr/beacle/releases/latest/download"
+BASE="https://github.com/realairr/beacle/releases/latest/download"
 AMD_URL="$BASE/beacle-agent-amd64"
 ARM_URL="$BASE/beacle-agent-arm64"
 INSTALL_DIR=/opt/beacle-agent

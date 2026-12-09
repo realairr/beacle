@@ -21,10 +21,10 @@
 ;     %AppData%\Beacle with it
 
 #define AppName          "Beacle"
-#define AppPublisher     "c-airr"
-#define AppURL           "https://github.com/c-airr/beacle"
+#define AppPublisher     "realairr"
+#define AppURL           "https://github.com/realairr/beacle"
 #define AppExeName       "beacle.exe"
-#define AppUserModelID   "c-airr.Beacle"
+#define AppUserModelID   "realairr.Beacle"
 
 ; Shown in Apps & Features. Cosmetic only — it does not decide what gets
 ; downloaded, so an installer built once keeps working after later releases.
@@ -37,7 +37,7 @@
 ; the moment the next version ships, and someone downloading it later would
 ; quietly get an old build.
 #define PayloadAsset     "beacle-windows-x64.zip"
-#define PayloadURL       "https://github.com/c-airr/beacle/releases/latest/download/" + PayloadAsset
+#define PayloadURL       "https://github.com/realairr/beacle/releases/latest/download/" + PayloadAsset
 
 [Setup]
 AppId={{8E4C9A61-2F7B-4D3E-9C15-BEAC1E000001}

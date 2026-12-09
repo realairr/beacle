@@ -8,4 +8,4 @@ if [ -f "$DIR/install_agent.sh" ]; then
   exec bash "$DIR/install_agent.sh" "$@"
 fi
 # When piped from curl there is no sibling file — re-fetch the new script.
-curl -fsSL "https://github.com/c-airr/beacle/releases/latest/download/install_agent.sh" | bash -s -- "$@"
+curl -fsSL "https://github.com/realairr/beacle/releases/latest/download/install_agent.sh" | bash -s -- "$@"

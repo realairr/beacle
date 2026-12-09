@@ -85,6 +85,6 @@ if ($iscc) {
 
 Write-Host 'Done.' -ForegroundColor Green
 Write-Host "  Run: $releaseDir\beacle.exe"
-Write-Host '  VPS install: curl -fsSL https://github.com/c-airr/beacle/releases/latest/download/install_agent.sh | sudo bash -s -- http://<tailscale-ip>:9930'
+Write-Host '  VPS install: curl -fsSL https://github.com/realairr/beacle/releases/latest/download/install_agent.sh | sudo bash -s -- http://<tailscale-ip>:9930'
 Write-Host '  Upload to GitHub Latest: dist/agent/install_agent.sh, beacle-agent-amd64, beacle-agent-arm64, VERSION'
 Write-Host '  Upload to GitHub Latest (desktop): dist/installer/*.exe, installer/linux/install.sh, installer/linux/uninstall.sh'

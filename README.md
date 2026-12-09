@@ -6,34 +6,34 @@
   <img src="https://img.shields.io/badge/protocol-WebSocket-4285F4" alt="Protocol: WebSocket">
   <img src="https://img.shields.io/badge/networking-Tailscale-black?logo=tailscale&logoColor=white" alt="Networking: Tailscale">
   <img src="https://img.shields.io/badge/status-stable-brightgreen" alt="Status: stable">
-  <img src="https://img.shields.io/github/license/c-airr/beacle" alt="License">
+  <img src="https://img.shields.io/github/license/realairr/beacle" alt="License">
 </p>
 
 <p align="center">
-  <a href="https://github.com/c-airr/beacle/actions/workflows/release.yml"><img src="https://github.com/c-airr/beacle/actions/workflows/release.yml/badge.svg" alt="Release workflow"></a>
+  <a href="https://github.com/realairr/beacle/actions/workflows/release.yml"><img src="https://github.com/realairr/beacle/actions/workflows/release.yml/badge.svg" alt="Release workflow"></a>
   <img src="https://img.shields.io/badge/builds-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white" alt="Builds: GitHub Actions">
   <img src="https://img.shields.io/badge/provenance-attested-2ea44f?logo=github&logoColor=white" alt="Provenance: attested">
-  <img src="https://img.shields.io/github/v/release/c-airr/beacle" alt="Latest release">
-  <img src="https://img.shields.io/github/downloads/c-airr/beacle/total" alt="Total downloads">
+  <img src="https://img.shields.io/github/v/release/realairr/beacle" alt="Latest release">
+  <img src="https://img.shields.io/github/downloads/realairr/beacle/total" alt="Total downloads">
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/stars/c-airr/beacle?style=social" alt="GitHub stars">
-  <img src="https://img.shields.io/github/forks/c-airr/beacle?style=social" alt="GitHub forks">
-  <img src="https://img.shields.io/github/issues/c-airr/beacle" alt="Open issues">
-  <img src="https://img.shields.io/github/issues-pr/c-airr/beacle" alt="Open PRs">
-  <img src="https://img.shields.io/github/last-commit/c-airr/beacle" alt="Last commit">
-  <img src="https://img.shields.io/github/commit-activity/m/c-airr/beacle" alt="Commit activity">
+  <img src="https://img.shields.io/github/stars/realairr/beacle?style=social" alt="GitHub stars">
+  <img src="https://img.shields.io/github/forks/realairr/beacle?style=social" alt="GitHub forks">
+  <img src="https://img.shields.io/github/issues/realairr/beacle" alt="Open issues">
+  <img src="https://img.shields.io/github/issues-pr/realairr/beacle" alt="Open PRs">
+  <img src="https://img.shields.io/github/last-commit/realairr/beacle" alt="Last commit">
+  <img src="https://img.shields.io/github/commit-activity/m/realairr/beacle" alt="Commit activity">
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/repo-size/c-airr/beacle" alt="Repo size">
-  <img src="https://img.shields.io/github/languages/top/c-airr/beacle" alt="Top language">
+  <img src="https://img.shields.io/github/repo-size/realairr/beacle" alt="Repo size">
+  <img src="https://img.shields.io/github/languages/top/realairr/beacle" alt="Top language">
 </p>
 
 A desktop panel for managing your VPS fleet, so you don't have to juggle SSH sessions across ten terminals anymore. Monitoring, Docker, systemd, reverse proxy, and a map of your infrastructure — all in one app.
 
-**Status: stable** — [2.2.9](https://github.com/c-airr/beacle/releases/tag/2.2.9) is out, with builds for Windows, Linux and macOS.
+**Status: stable** — [2.2.9](https://github.com/realairr/beacle/releases/tag/2.2.9) is out, with builds for Windows, Linux and macOS.
 
 ---
 
@@ -157,7 +157,7 @@ All traffic goes over Tailscale, outbound-only, so you don't need to open any po
 
 You'll need Tailscale installed on your PC and on every VPS you want to connect. Beacle doesn't manage the VPN itself, it just rides on top of it.
 
-1. Grab your platform's build from the [latest GitHub Release](https://github.com/c-airr/beacle/releases/latest) — every binary there is **built by GitHub Actions from this repo**, never uploaded by hand (check the green Actions badge and `gh attestation verify`)
+1. Grab your platform's build from the [latest GitHub Release](https://github.com/realairr/beacle/releases/latest) — every binary there is **built by GitHub Actions from this repo**, never uploaded by hand (check the green Actions badge and `gh attestation verify`)
 
    | Platform | File |
    |---|---|
@@ -178,7 +178,7 @@ That's it — the agent registers itself and the panel starts getting data. Agen
 sha256sum -c SHA256SUMS.txt
 
 # Prove the file was built by this repository's Release workflow
-gh attestation verify ./beacle-setup-2.2.9.exe --repo c-airr/beacle
+gh attestation verify ./beacle-setup-2.2.9.exe --repo realairr/beacle
 ```
 
 ### Cut a release (maintainers)

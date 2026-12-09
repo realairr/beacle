@@ -1,6 +1,6 @@
 # Beacle website
 
-Source of the site published at <https://c-airr.github.io/beacle/> (the
+Source of the site published at <https://realairr.github.io/beacle/> (the
 `gh-pages` branch of this repo).
 
 - `index.html`, `favicon.ico`, `demo-poster.png` — the landing page. It is plain

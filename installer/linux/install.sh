@@ -5,7 +5,7 @@
 # alongside the payload, and the release's "latest" link points at it.
 #
 # Usage:
-#   curl -fsSL https://github.com/c-airr/beacle/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/realairr/beacle/releases/latest/download/install.sh | bash
 #   sudo ./install.sh --system     # /opt, all users
 #
 # Defaults to a per-user install under ~/.local, which needs no root and is
@@ -14,7 +14,7 @@
 # the .desktop entry, not from anything the app does at runtime.
 set -euo pipefail
 
-REPO="c-airr/beacle"
+REPO="realairr/beacle"
 ASSET="beacle-linux-x64.tar.gz"
 APP_ID="beacle"
 

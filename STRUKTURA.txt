@@ -14,7 +14,7 @@ Model działania (LOCAL-FIRST + Tailscale):
   3. beacle.exe uruchamia backend.exe w tle; przy zamknięciu POST /api/shutdown
   4. Pierwsze uruchomienie → kreator (onboarding_screen.dart)
   5. VPS dodawane z listy urządzeń Tailscale (POST /api/vps)
-  6. Na VPS: curl -fsSL https://github.com/c-airr/beacle/releases/latest/download/install_agent.sh | sudo bash -s -- http://<desktop-tailscale-ip>:9930
+  6. Na VPS: curl -fsSL https://github.com/realairr/beacle/releases/latest/download/install_agent.sh | sudo bash -s -- http://<desktop-tailscale-ip>:9930
   7. Agent łączy się po adresach Tailscale (100.x.x.x)
   Wymagane: Tailscale na PC i każdym VPS. Beacle NIE zarządza VPN.
 

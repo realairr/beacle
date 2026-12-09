@@ -4,7 +4,7 @@ import "fmt"
 
 // GitHub release that distributes VPS agent binaries (public repo).
 const (
-	AgentGitHubOwner = "c-airr"
+	AgentGitHubOwner = "realairr"
 	AgentGitHubRepo  = "beacle"
 	AgentReleaseTag  = "agentbeta"
 )

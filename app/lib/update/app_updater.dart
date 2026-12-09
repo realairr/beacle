@@ -19,7 +19,7 @@ String _short(String sha) => sha.length > 7 ? sha.substring(0, 7) : sha;
 String get appLabel => appCommit.isEmpty ? appVersion : '$appVersion (${_short(appCommit)})';
 // Same repo as config.dart's agent release — kept here too so the updater
 // does not need a cross-file import just to read a constant.
-const githubRepo = 'c-airr/beacle';
+const githubRepo = 'realairr/beacle';
 
 class UpdateInfo {
   final String version;

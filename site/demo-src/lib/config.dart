@@ -7,16 +7,16 @@ const String localBackendUrl = 'http://127.0.0.1:9930';
 /// lives inside install_agent.sh).
 const String agentReleaseTag = 'agentbeta';
 const String agentBinaryAmdUrl =
-    'https://github.com/c-airr/beacle/releases/latest/download/beacle-agent-amd64';
+    'https://github.com/realairr/beacle/releases/latest/download/beacle-agent-amd64';
 const String agentBinaryArmUrl =
-    'https://github.com/c-airr/beacle/releases/latest/download/beacle-agent-arm64';
+    'https://github.com/realairr/beacle/releases/latest/download/beacle-agent-arm64';
 const String installScriptUrl =
-    'https://github.com/c-airr/beacle/releases/latest/download/install_agent.sh';
+    'https://github.com/realairr/beacle/releases/latest/download/install_agent.sh';
 
 /// Legacy alias (amd64).
 const String agentBinaryUrl = agentBinaryAmdUrl;
 
-const String githubRepo = 'c-airr/beacle';
+const String githubRepo = 'realairr/beacle';
 
 /// Shown before adding a VPS — Tailscale is mandatory.
 const String tailscaleRequirement =
