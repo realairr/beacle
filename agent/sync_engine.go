@@ -45,7 +45,10 @@ type SyncEngine struct {
 	fp   struct {
 		metrics, docker, systemd, proxy, ports string
 	}
+	lastMetricsSend time.Time
 }
+
+const metricsEcoHeartbeat = 45 * time.Second
 
 func NewSyncEngine(cfg *Config, reporter *Reporter, writeCh chan<- []byte) *SyncEngine {
 	return &SyncEngine{
@@ -68,6 +71,23 @@ func (e *SyncEngine) Run(ctx context.Context) {
 	go e.watchdog(ctx)
 	e.PushAll()
 	<-ctx.Done()
+}
+
+// Stagger collection loops so docker, ports and systemd do not fire in the
+// same second — on a 2-core VPS that alignment showed up as brief 7–10% spikes.
+func loopStartOffset(kind syncKind) time.Duration {
+	switch kind {
+	case syncPorts:
+		return 2 * time.Second
+	case syncDocker:
+		return 4 * time.Second
+	case syncSystemd:
+		return 6 * time.Second
+	case syncProxy:
+		return 7 * time.Second
+	default:
+		return 0
+	}
 }
 
 func (e *SyncEngine) SetPowerMode(mode shared.PowerMode) {
@@ -113,6 +133,13 @@ func (e *SyncEngine) intervals() syncIntervals {
 }
 
 func (e *SyncEngine) loop(ctx context.Context, kind syncKind) {
+	if off := loopStartOffset(kind); off > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(off):
+		}
+	}
 	for {
 		if ctx.Err() != nil {
 			return
@@ -150,6 +177,14 @@ func (e *SyncEngine) intervalFor(kind syncKind) time.Duration {
 		base, stage = iv.proxy, "proxy"
 	default:
 		base, stage = iv.metrics, "metrics"
+		if e.cfg != nil && e.cfg.ReportIntervalSeconds > 0 {
+			e.mu.RLock()
+			mode := e.mode
+			e.mu.RUnlock()
+			if mode != shared.PowerModeActive {
+				base = time.Duration(e.cfg.ReportIntervalSeconds) * time.Second
+			}
+		}
 	}
 	return stretchExpensive(base, stage)
 }
@@ -247,75 +282,152 @@ func affordable(stage string, budgetMs float64) bool {
 func (e *SyncEngine) PushAll() {
 	// Metrics first and alone so the live graph moves before the heavier
 	// snapshots finish — otherwise waking from eco looked like a 5–7s stall.
-	_ = e.pushMetrics()
+	_ = e.pushMetricsForce(true)
 
 	var wg sync.WaitGroup
-	for _, fn := range []func() error{e.pushPorts, e.pushDocker, e.pushSystemd, e.pushProxy} {
+	for _, fn := range []func(bool) error{
+		e.pushPortsForce,
+		e.pushDockerForce,
+		e.pushSystemdForce,
+		e.pushProxyForce,
+	} {
 		wg.Add(1)
-		go func(fn func() error) {
+		go func(fn func(bool) error) {
 			defer wg.Done()
-			_ = fn()
+			_ = fn(true)
 		}(fn)
 	}
 	wg.Wait()
 }
 
-func (e *SyncEngine) pushMetrics() error {
+// skipUnchangedSnapshot avoids resending large JSON frames when nothing moved.
+// Active mode still streams metrics every tick for the live graph; eco/sleep
+// only send metrics on change or on a slow heartbeat.
+func (e *SyncEngine) skipUnchangedSnapshot(kind syncKind, fp string, force bool) bool {
+	if force {
+		return false
+	}
+	e.fpMu.Lock()
+	defer e.fpMu.Unlock()
+	var prev string
+	switch kind {
+	case syncMetrics:
+		prev = e.fp.metrics
+	case syncPorts:
+		prev = e.fp.ports
+	case syncDocker:
+		prev = e.fp.docker
+	case syncSystemd:
+		prev = e.fp.systemd
+	case syncProxy:
+		prev = e.fp.proxy
+	}
+	if fp != prev {
+		return false
+	}
+	e.mu.RLock()
+	mode := e.mode
+	e.mu.RUnlock()
+	if kind == syncMetrics {
+		if mode == shared.PowerModeActive {
+			return false
+		}
+		if e.lastMetricsSend.IsZero() || time.Since(e.lastMetricsSend) >= metricsEcoHeartbeat {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *SyncEngine) noteSnapshotSent(kind syncKind, fp string) {
+	e.fpMu.Lock()
+	defer e.fpMu.Unlock()
+	switch kind {
+	case syncMetrics:
+		e.fp.metrics = fp
+		e.lastMetricsSend = time.Now()
+	case syncPorts:
+		e.fp.ports = fp
+	case syncDocker:
+		e.fp.docker = fp
+	case syncSystemd:
+		e.fp.systemd = fp
+	case syncProxy:
+		e.fp.proxy = fp
+	}
+}
+
+func (e *SyncEngine) pushMetrics() error { return e.pushMetricsForce(false) }
+
+func (e *SyncEngine) pushMetricsForce(force bool) error {
 	metrics, err := e.reporter.Metrics()
 	if err != nil {
 		log.Printf("metrics: %v", err)
 	}
 	fp := fingerprintMetrics(metrics)
-	e.fpMu.Lock()
-	e.fp.metrics = fp
-	e.fpMu.Unlock()
+	if e.skipUnchangedSnapshot(syncMetrics, fp, force) {
+		return nil
+	}
+	e.noteSnapshotSent(syncMetrics, fp)
 	return e.send(shared.AgentWSMetrics, func(msg *shared.AgentWSMessage) {
 		msg.Metrics = &metrics
 	})
 }
 
-func (e *SyncEngine) pushPorts() error {
+func (e *SyncEngine) pushPorts() error { return e.pushPortsForce(false) }
+
+func (e *SyncEngine) pushPortsForce(force bool) error {
 	ports, err := e.reporter.Ports()
 	if err != nil {
 		log.Printf("ports: %v", err)
 	}
 	fp := fingerprintPorts(ports)
-	e.fpMu.Lock()
-	e.fp.ports = fp
-	e.fpMu.Unlock()
+	if e.skipUnchangedSnapshot(syncPorts, fp, force) {
+		return nil
+	}
+	e.noteSnapshotSent(syncPorts, fp)
 	return e.send(shared.AgentWSPortsSnapshot, func(msg *shared.AgentWSMessage) {
 		msg.Ports = ports
 	})
 }
 
-func (e *SyncEngine) pushDocker() error {
+func (e *SyncEngine) pushDocker() error { return e.pushDockerForce(false) }
+
+func (e *SyncEngine) pushDockerForce(force bool) error {
 	docker := e.reporter.Docker()
 	fp := fingerprintDocker(docker)
-	e.fpMu.Lock()
-	e.fp.docker = fp
-	e.fpMu.Unlock()
+	if e.skipUnchangedSnapshot(syncDocker, fp, force) {
+		return nil
+	}
+	e.noteSnapshotSent(syncDocker, fp)
 	return e.send(shared.AgentWSDockerSnapshot, func(msg *shared.AgentWSMessage) {
 		msg.Docker = &docker
 	})
 }
 
-func (e *SyncEngine) pushSystemd() error {
+func (e *SyncEngine) pushSystemd() error { return e.pushSystemdForce(false) }
+
+func (e *SyncEngine) pushSystemdForce(force bool) error {
 	services := e.reporter.Systemd()
 	fp := fingerprintSystemd(services)
-	e.fpMu.Lock()
-	e.fp.systemd = fp
-	e.fpMu.Unlock()
+	if e.skipUnchangedSnapshot(syncSystemd, fp, force) {
+		return nil
+	}
+	e.noteSnapshotSent(syncSystemd, fp)
 	return e.send(shared.AgentWSSystemdSnapshot, func(msg *shared.AgentWSMessage) {
 		msg.Services = &services
 	})
 }
 
-func (e *SyncEngine) pushProxy() error {
+func (e *SyncEngine) pushProxy() error { return e.pushProxyForce(false) }
+
+func (e *SyncEngine) pushProxyForce(force bool) error {
 	proxy := e.reporter.Proxy()
 	fp := fingerprintProxy(proxy)
-	e.fpMu.Lock()
-	e.fp.proxy = fp
-	e.fpMu.Unlock()
+	if e.skipUnchangedSnapshot(syncProxy, fp, force) {
+		return nil
+	}
+	e.noteSnapshotSent(syncProxy, fp)
 	return e.send(shared.AgentWSProxySnapshot, func(msg *shared.AgentWSMessage) {
 		msg.Proxy = &proxy
 	})

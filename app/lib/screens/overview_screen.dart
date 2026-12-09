@@ -15,8 +15,36 @@ import '../widgets/shell_command_dialog.dart';
 import 'shell.dart';
 
 /// First screen — answers: "Is everything working?"
-class OverviewScreen extends StatelessWidget {
+class OverviewScreen extends StatefulWidget {
   const OverviewScreen({super.key});
+
+  @override
+  State<OverviewScreen> createState() => _OverviewScreenState();
+}
+
+class _OverviewScreenState extends State<OverviewScreen> {
+  final _scroll = ScrollController();
+  final _kpiKey = GlobalKey();
+  final _attentionKey = GlobalKey();
+  final _infraKey = GlobalKey();
+  final _activityKey = GlobalKey();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _scrollTo(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+      alignment: 0.04,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -49,17 +77,31 @@ class OverviewScreen extends StatelessWidget {
     bool shown(String id) => !state.pluginHidden.contains(id);
 
     return SmoothListView(
+      controller: _scroll,
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
       children: [
         Text(
           l.t('ovTagline'),
           style: TextStyle(fontSize: 13, color: BeacleColors.textDim, letterSpacing: 0.2),
         ),
+        const SizedBox(height: 12),
+        _OverviewHub(
+          l: l,
+          showAttention: shown('overview.attention'),
+          showInfra: shown('overview.infra'),
+          showActivity: shown('overview.activity'),
+          onKpi: () => _scrollTo(_kpiKey),
+          onAttention: () => _scrollTo(_attentionKey),
+          onInfra: () => _scrollTo(_infraKey),
+          onActivity: () => _scrollTo(_activityKey),
+        ),
         const SizedBox(height: 14),
 
         // KPI strip
         if (shown('overview.kpis'))
-        LayoutBuilder(builder: (context, c) {
+        KeyedSubtree(
+          key: _kpiKey,
+          child: LayoutBuilder(builder: (context, c) {
           final cols = c.maxWidth > 1100 ? 6 : (c.maxWidth > 780 ? 3 : 2);
           return Wrap(
             spacing: 10,
@@ -110,8 +152,13 @@ class OverviewScreen extends StatelessWidget {
             ],
           );
         }),
+        ),
 
         if (shown('overview.attention')) ...[
+        KeyedSubtree(
+          key: _attentionKey,
+          child: const SizedBox.shrink(),
+        ),
         const SizedBox(height: 22),
         _SectionHeader(
           title: l.t('ovAttention'),
@@ -132,6 +179,10 @@ class OverviewScreen extends StatelessWidget {
         PluginSlot(slot: 'overview.card', builder: pluginCards),
 
         if (shown('overview.infra')) ...[
+        KeyedSubtree(
+          key: _infraKey,
+          child: const SizedBox.shrink(),
+        ),
         const SizedBox(height: 22),
         _SectionHeader(
           title: l.t('ovInfra'),
@@ -168,7 +219,7 @@ class OverviewScreen extends StatelessWidget {
                       vps: v,
                       snap: state.snapshots[v.id],
                       stale: state.isReportStale(v),
-                      pingMs: _pingFor(state, v.id),
+                      pingMs: _overviewPingFor(state, v.id),
                     ),
                   ),
               ],
@@ -177,6 +228,10 @@ class OverviewScreen extends StatelessWidget {
         ],
 
         if (shown('overview.activity')) ...[
+        KeyedSubtree(
+          key: _activityKey,
+          child: const SizedBox.shrink(),
+        ),
         const SizedBox(height: 22),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -282,7 +337,78 @@ class OverviewScreen extends StatelessWidget {
     );
   }
 
-  static double? _pingFor(AppState state, String vpsId) {
+}
+
+class _OverviewHub extends StatelessWidget {
+  final L l;
+  final bool showAttention;
+  final bool showInfra;
+  final bool showActivity;
+  final VoidCallback onKpi;
+  final VoidCallback onAttention;
+  final VoidCallback onInfra;
+  final VoidCallback onActivity;
+
+  const _OverviewHub({
+    required this.l,
+    required this.showAttention,
+    required this.showInfra,
+    required this.showActivity,
+    required this.onKpi,
+    required this.onAttention,
+    required this.onInfra,
+    required this.onActivity,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final chips = <(String, VoidCallback)>[
+      (l.t('ovHubKpi'), onKpi),
+      if (showAttention) (l.t('ovHubAttention'), onAttention),
+      if (showInfra) (l.t('ovHubInfra'), onInfra),
+      if (showActivity) (l.t('ovHubActivity'), onActivity),
+    ];
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < chips.length; i++) ...[
+            if (i > 0) const SizedBox(width: 8),
+            _HubChip(label: chips[i].$1, onTap: chips[i].$2),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HubChip extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+  const _HubChip({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: BeacleColors.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: BeacleColors.border),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        hoverColor: BeacleColors.hover,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+        ),
+      ),
+    );
+  }
+}
+
+double? _overviewPingFor(AppState state, String vpsId) {
     final related = state.links.where((l) => l.fromVpsId == vpsId || l.toVpsId == vpsId).toList();
     if (related.isEmpty) return null;
     var sum = 0.0;
@@ -290,7 +416,6 @@ class OverviewScreen extends StatelessWidget {
       sum += l.latencyMs;
     }
     return sum / related.length;
-  }
 }
 
 class _AttentionItem {
@@ -501,7 +626,7 @@ class _AttentionRow extends StatelessWidget {
   }
 }
 
-class _InfraCard extends StatelessWidget {
+class _InfraCard extends StatefulWidget {
   final Vps vps;
   final VpsSnapshot? snap;
   final bool stale;
@@ -509,7 +634,49 @@ class _InfraCard extends StatelessWidget {
   const _InfraCard({required this.vps, required this.snap, required this.stale, this.pingMs});
 
   @override
+  State<_InfraCard> createState() => _InfraCardState();
+}
+
+class _InfraCardState extends State<_InfraCard> {
+  List<double>? _cpuHist;
+  List<double>? _ramHist;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHist();
+  }
+
+  @override
+  void didUpdateWidget(_InfraCard old) {
+    super.didUpdateWidget(old);
+    if (old.vps.id != widget.vps.id) {
+      _cpuHist = null;
+      _ramHist = null;
+      _loadHist();
+    }
+  }
+
+  Future<void> _loadHist() async {
+    final id = widget.vps.id;
+    try {
+      final h = await context.read<AppState>().api.vpsHistory(id, hours: 1);
+      if (!mounted || widget.vps.id != id) return;
+      setState(() {
+        _cpuHist = h.samples.map((s) => s.cpu).toList();
+        _ramHist = h.samples.map((s) => s.mem).toList();
+      });
+    } catch (_) {
+      // Live values stay; charts fall back to a flat line.
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final vps = widget.vps;
+    final snap = widget.snap;
+    final stale = widget.stale;
+    final pingMs = widget.pingMs;
     final m = snap?.metrics;
     final docker = snap?.docker;
     final svc = snap?.services;
@@ -556,6 +723,22 @@ class _InfraCard extends StatelessWidget {
                 _MiniStat(label: 'RAM', value: m == null ? '—' : '${m.memPercent.toStringAsFixed(0)}%'),
                 _MiniStat(label: context.l.t('ovPing'), value: pingMs == null ? '—' : '${pingMs!.toStringAsFixed(0)} ms'),
               ],
+            ),
+            const SizedBox(height: 10),
+            _ChartBlock(
+              label: 'CPU',
+              unit: '%',
+              color: BeacleColors.ok,
+              values: _cpuHist ?? const [],
+              current: m?.cpuPercent ?? 0,
+            ),
+            const SizedBox(height: 10),
+            _ChartBlock(
+              label: 'RAM',
+              unit: '%',
+              color: BeacleColors.warn,
+              values: _ramHist ?? const [],
+              current: m?.memPercent ?? 0,
             ),
             const SizedBox(height: 10),
             Row(

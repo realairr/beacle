@@ -67,5 +67,13 @@ func (s *APIServer) handleTransportStatus(w http.ResponseWriter, r *http.Request
 }
 
 func (s *APIServer) handlePublicIPs(w http.ResponseWriter, r *http.Request) {
-	jsonOut(w, http.StatusOK, map[string]string{"public_ip": fetchPublicIP()})
+	v4, v6 := fetchPublicIPs()
+	out := map[string]string{"public_ip": fetchPublicIP()}
+	if v4 != "" {
+		out["public_ipv4"] = v4
+	}
+	if v6 != "" {
+		out["public_ipv6"] = v6
+	}
+	jsonOut(w, http.StatusOK, out)
 }

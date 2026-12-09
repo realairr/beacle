@@ -342,13 +342,15 @@ class AppState extends ChangeNotifier {
   }
 
   void bumpActivity() {
+    var changed = false;
     if (uiPowerMode != 'active') {
       uiPowerMode = 'active';
       unawaited(_applyPowerMode());
       unawaited(refreshAll());
+      changed = true;
     }
     _scheduleIdleTimer();
-    notifyListeners();
+    if (changed) notifyListeners();
   }
 
   void enterEcoMode() {

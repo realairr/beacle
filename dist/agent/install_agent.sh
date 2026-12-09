@@ -93,7 +93,7 @@ else
     cat > "$CONFIG" <<EOF
 {
   "backend_url": "$BACKEND_URL",
-  "report_interval_seconds": 3
+  "report_interval_seconds": 10
 }
 EOF
     chmod 600 "$CONFIG"

@@ -130,8 +130,12 @@ func (s *Server) handleVPSByID(w http.ResponseWriter, r *http.Request) {
 			if req.Location != "" {
 				e.VPS.Location = req.Location
 			}
+			if req.LocationManual != nil {
+				e.VPS.LocationManual = *req.LocationManual
+			}
 			if req.Latitude != 0 || req.Longitude != 0 {
 				e.VPS.Latitude, e.VPS.Longitude = req.Latitude, req.Longitude
+				e.VPS.LocationManual = true
 			}
 			if req.Weight > 0 {
 				e.VPS.Weight = req.Weight

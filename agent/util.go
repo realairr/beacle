@@ -57,18 +57,67 @@ func randomID() string {
 	return hex.EncodeToString(b)
 }
 
+// fetchPublicIPs asks ipify for egress v4 and v6 independently. IPv6-only hosts
+// (GCE free tier, Mikrus) have no answer on the v4 endpoint.
+func fetchPublicIPs() (v4, v6 string) {
+	v4 = fetchIPFromURL("https://api.ipify.org")
+	v6 = fetchIPFromURL("https://api6.ipify.org")
+	if v6 == "" {
+		v6 = fetchIPFromURL("https://api64.ipify.org")
+	}
+	v4 = strings.Trim(v4, "[]")
+	v6 = strings.Trim(v6, "[]")
+	return v4, v6
+}
+
+// fetchPublicIP is the egress address used for map geolocation: IPv4 when present,
+// otherwise global IPv6.
 func fetchPublicIP() string {
+	v4, v6 := fetchPublicIPs()
+	if agentGeoEgressOK(v4) {
+		return v4
+	}
+	if agentGeoEgressOK(v6) {
+		return v6
+	}
+	return ""
+}
+
+func fetchIPFromURL(url string) string {
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("https://api.ipify.org")
+	resp, err := client.Get(url)
 	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// agentGeoEgressOK mirrors backend geo rules enough to skip obvious junk before register.
+func agentGeoEgressOK(ip string) bool {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return false
+	}
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	if parsed.IsLoopback() || parsed.IsPrivate() || parsed.IsLinkLocalUnicast() || parsed.IsUnspecified() {
+		return false
+	}
+	if ip4 := parsed.To4(); ip4 != nil {
+		return ip4[0] != 100 || ip4[1] < 64 || ip4[1] > 127
+	}
+	// Tailscale ULA fd7a:115c:a1e0::/48
+	return !(parsed[0] == 0xfd && parsed[1] == 0x7a && parsed[2] == 0x11 && parsed[3] == 0x5c)
 }
 
 // lanCandidate is one unicast address on one interface, for pickLanIP.

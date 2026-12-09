@@ -77,23 +77,30 @@ func lookupGeoIP(ip string) (geoResult, error) {
 }
 
 func isTailscaleIP(ip net.IP) bool {
-	ip4 := ip.To4()
-	if ip4 == nil {
+	if ip4 := ip.To4(); ip4 != nil {
+		// 100.64.0.0/10
+		return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+	}
+	if len(ip) != net.IPv6len {
 		return false
 	}
-	// 100.64.0.0/10
-	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+	// Tailscale ULA fd7a:115c:a1e0::/48
+	return ip[0] == 0xfd && ip[1] == 0x7a && ip[2] == 0x11 && ip[3] == 0x5c
 }
 
 // applyPublicIPGeo updates PublicIP and map coordinates when the egress IP changes
-// or coordinates are still unset.
+// or coordinates are still unset. Manual map pins are left alone.
 func applyPublicIPGeo(e *VPSEntry, publicIP string) {
 	publicIP = strings.TrimSpace(publicIP)
 	if publicIP == "" {
 		return
 	}
-	needGeo := e.VPS.PublicIP != publicIP || (e.VPS.Latitude == 0 && e.VPS.Longitude == 0)
+	ipChanged := e.VPS.PublicIP != publicIP
 	e.VPS.PublicIP = publicIP
+	if e.VPS.LocationManual {
+		return
+	}
+	needGeo := ipChanged || (e.VPS.Latitude == 0 && e.VPS.Longitude == 0)
 	if !needGeo {
 		return
 	}

@@ -171,6 +171,20 @@ You'll need Tailscale installed on your PC and on every VPS you want to connect.
 
 That's it — the agent registers itself and the panel starts getting data. Agents are Linux only, amd64 or arm64, picked automatically by the installer.
 
+### IPv6-only VPS (no `curl` to GitHub)
+
+Some providers (for example **GCE IPv6-only**) have no working path to `github.com` — GitHub has no AAAA record and there may be no NAT64. The panel one-liner will time out on `curl -fsSL …/install_agent.sh`.
+
+Use a machine with IPv4 (your PC is fine):
+
+1. Download `beacle-agent-amd64` or `beacle-agent-arm64` from [Latest](https://github.com/realairr/beacle/releases/latest/download/).
+2. Copy to the VPS over Tailscale, e.g. `scp beacle-agent-amd64 user@100.x.x.x:/tmp/`
+3. On the VPS: install under `/opt/beacle-agent`, write `config.json` with your panel `backend_url` (same URL the one-liner would take), register `beacle-agent.service` — or run the install script from `/tmp` after copying `install_agent.sh` the same way (the script only needs the binary URLs reachable from **your** PC, not from the VPS).
+
+**Map / geo:** agents report public egress via `api.ipify.org` (IPv4) and `api6.ipify.org` (IPv6). An IPv6-only box therefore still gets a world-map pin after it registers. If geo lookup fails, edit the server and set latitude/longitude manually (pins are not moved again while manual placement is on).
+
+Metered egress: with the panel closed, agents stay in **eco** mode. Most egress is WebSocket JSON (not the old unused report timer). In `config.json`, raise `"report_interval_seconds"` (e.g. `30`) to slow metrics in eco/sleep; unchanged docker/ports/systemd snapshots are skipped when state has not changed.
+
 ### Verify a download (optional)
 
 ```bash

@@ -26,6 +26,10 @@ class _EditVpsDialog extends StatefulWidget {
 class _EditVpsDialogState extends State<_EditVpsDialog> {
   late final TextEditingController _name = TextEditingController(text: widget.vps.name);
   late final TextEditingController _location = TextEditingController(text: widget.vps.location);
+  late final TextEditingController _lat =
+      TextEditingController(text: widget.vps.latitude == 0 ? '' : widget.vps.latitude.toString());
+  late final TextEditingController _lon =
+      TextEditingController(text: widget.vps.longitude == 0 ? '' : widget.vps.longitude.toString());
   late final TextEditingController _tags = TextEditingController(text: widget.vps.tags.join(', '));
   late final TextEditingController _cpu =
       TextEditingController(text: _numOrEmpty(widget.vps.thresholds?.cpuHigh));
@@ -51,6 +55,8 @@ class _EditVpsDialogState extends State<_EditVpsDialog> {
   void dispose() {
     _name.dispose();
     _location.dispose();
+    _lat.dispose();
+    _lon.dispose();
     _tags.dispose();
     _cpu.dispose();
     _mem.dispose();
@@ -64,6 +70,12 @@ class _EditVpsDialogState extends State<_EditVpsDialog> {
   double? _parse(TextEditingController c) {
     final t = c.text.trim().replaceAll(',', '.');
     if (t.isEmpty) return 0;
+    return double.tryParse(t);
+  }
+
+  double? _parseOptional(TextEditingController c) {
+    final t = c.text.trim().replaceAll(',', '.');
+    if (t.isEmpty) return null;
     return double.tryParse(t);
   }
 
@@ -107,11 +119,17 @@ class _EditVpsDialogState extends State<_EditVpsDialog> {
       return;
     }
     final tags = _tags.text.split(',').map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
+    final lat = _parseOptional(_lat);
+    final lon = _parseOptional(_lon);
+    if ((lat != null) != (lon != null)) {
+      showToast(context, context.l.t('mapCoordsPair'), error: true);
+      return;
+    }
     setState(() => _saving = true);
     final state = context.read<AppState>();
     try {
       state.onUserAction();
-      await state.api.updateVps(widget.vps.id, {
+      final payload = <String, dynamic>{
         'name': _name.text.trim(),
         'location': _location.text.trim(),
         'tags': tags,
@@ -125,7 +143,13 @@ class _EditVpsDialogState extends State<_EditVpsDialog> {
             for (final e in plugins.entries) e.key: e.value,
           },
         },
-      });
+      };
+      if (lat != null && lon != null && (lat != 0 || lon != 0)) {
+        payload['latitude'] = lat;
+        payload['longitude'] = lon;
+        payload['location_manual'] = true;
+      }
+      await state.api.updateVps(widget.vps.id, payload);
       await state.refreshAll();
       if (mounted) {
         Navigator.pop(context);
@@ -153,6 +177,17 @@ class _EditVpsDialogState extends State<_EditVpsDialog> {
             _field(context.l.t('serverName'), _name),
             const SizedBox(height: 10),
             _field(context.l.t('serverLocation'), _location),
+            const SizedBox(height: 10),
+            Text(context.l.t('mapCoordsHint'),
+                style: TextStyle(fontSize: 11, color: BeacleColors.textDim, height: 1.4)),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(child: _numField(context.l.t('mapLatitude'), _lat)),
+                const SizedBox(width: 8),
+                Expanded(child: _numField(context.l.t('mapLongitude'), _lon)),
+              ],
+            ),
             const SizedBox(height: 10),
             _field(context.l.t('serverTags'), _tags, hint: context.l.t('tagsHint')),
             const SizedBox(height: 16),

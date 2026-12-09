@@ -257,6 +257,7 @@ class AppShellState extends State<AppShell> {
   static const _tabServices = 4;
   static const _tabProxy = 5;
   static const _tabAlerts = 6;
+  static const _tabSettings = 7;
 
   void goToServer(String vpsId) {
     // Plugins raise alerts for "local", this computer, which has no page.
@@ -473,7 +474,7 @@ class AppShellState extends State<AppShell> {
             ),
           ),
           for (var i = 0; i < items.length; i++)
-            if (!_hidden(state, items[i].$2))
+            if (i != _tabSettings && !_hidden(state, items[i].$2))
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
                 child: _NavItem(
@@ -531,6 +532,26 @@ class AppShellState extends State<AppShell> {
                   onTap: () => openTool(t),
                 ),
               ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Divider(height: 1, color: BeacleColors.border.withValues(alpha: 0.8)),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
+            child: _NavItem(
+              icon: items[_tabSettings].$1,
+              label: _label(context, _tabSettings),
+              selected: index == _tabSettings,
+              onTap: () {
+                context.read<AppState>().bumpActivity();
+                setState(() {
+                  focusedVpsId = null;
+                  index = _tabSettings;
+                  _lastMain = _tabSettings;
+                });
+              },
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.all(14),
             child: Row(

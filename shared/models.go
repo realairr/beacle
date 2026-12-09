@@ -1083,6 +1083,8 @@ type VPS struct {
 	Latitude      float64   `json:"latitude"`
 	Longitude     float64   `json:"longitude"`
 	Location      string    `json:"location"`
+	// LocationManual: panel user pinned lat/lon; automatic geo from PublicIP is skipped.
+	LocationManual bool `json:"location_manual,omitempty"`
 	Weight        int       `json:"weight"`
 	// Tags group servers across the panel (#prod, #db). Free-form, matched
 	// case-insensitively by the UI filter.
@@ -1139,6 +1141,8 @@ type UpdateVPSRequest struct {
 	Longitude float64 `json:"longitude"`
 	Location  string  `json:"location"`
 	Weight    int     `json:"weight"`
+	// LocationManual pins map coordinates; set false to let the next geo lookup move the pin.
+	LocationManual *bool `json:"location_manual,omitempty"`
 	// Tags replaces the tag list when present (nil = leave alone).
 	Tags *[]string `json:"tags,omitempty"`
 	// Thresholds replaces the per-server overrides when present

@@ -45,6 +45,11 @@ type Config struct {
 	DisableTerminal bool `json:"disable_terminal,omitempty"`
 	DisablePlugins  bool `json:"disable_plugins,omitempty"`
 
+	// ReportIntervalSeconds overrides the metrics WebSocket interval in eco and
+	// sleep (not active). Ignored when zero. Snapshots other than metrics use
+	// power-mode defaults; unchanged ones are not resent.
+	ReportIntervalSeconds int `json:"report_interval_seconds,omitempty"`
+
 	path string // where this config was loaded from
 }
 

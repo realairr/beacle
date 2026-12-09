@@ -21,7 +21,7 @@ func intervalsFor(mode shared.PowerMode) syncIntervals {
 		// Still live enough that walking back to the panel does not feel frozen.
 		// Watchdog is metrics-only (see sync_engine) — ~1ms, not docker.
 		return syncIntervals{
-			metrics:  3 * time.Second,
+			metrics:  10 * time.Second,
 			ports:    20 * time.Second,
 			docker:   20 * time.Second,
 			systemd:  20 * time.Second,

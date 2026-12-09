@@ -13,10 +13,9 @@ class ActivityScope extends StatelessWidget {
     void bump() => context.read<AppState>().bumpActivity();
     return Listener(
       onPointerDown: (_) => bump(),
-      onPointerSignal: (_) => bump(),
       child: NotificationListener<ScrollNotification>(
-        onNotification: (_) {
-          bump();
+        onNotification: (n) {
+          if (n is ScrollStartNotification || n is ScrollEndNotification) bump();
           return false;
         },
         child: child,
