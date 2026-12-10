@@ -16,7 +16,14 @@ sudo chown -R caddy:caddy /var/www
 ```
 
 Copy `Caddyfile` from this folder to `/etc/caddy/Caddyfile` (merge extra
-`*.realairr.cc` blocks if you already run Caddy). Then:
+`*.realairr.cc` blocks if you already run Caddy).
+
+**Port 443:** Tailscale Serve already listens on `:443` on oracle2, so this
+Caddyfile serves **HTTP on :80 only**. With **Cloudflare proxied**, set SSL/TLS
+to **Flexible** (HTTPS for visitors, HTTP to origin). **Full** without Caddy on
+443 gives Cloudflare **521**.
+
+Then:
 
 ```bash
 sudo caddy validate --config /etc/caddy/Caddyfile

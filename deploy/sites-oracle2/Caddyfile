@@ -19,8 +19,10 @@
 	file_server
 }
 
-# Beacle landing page + Flutter demo (contents of repo site/, synced to disk).
-beacle.realairr.cc {
+# HTTP only on :80 — Tailscale Serve already binds :443 on this host. With
+# Cloudflare proxied, visitors still get HTTPS from Cloudflare to origin :80
+# (SSL/TLS mode: Full or Flexible).
+http://beacle.realairr.cc {
 	root * /var/www/beacle
 	import common_site
 }
