@@ -1,11 +1,9 @@
-# Static sites on oracle2 (Oracle Cloud). DNS A/AAAA -> this host's public IP.
-# Install: see README.md in this folder.
-#
-# TLS: Let's Encrypt via HTTP-01 (ports 80 and 443 must be open on Oracle
-# security list + local firewall).
+# Static sites on oracle2 (ens3 = 10.0.0.225, public 152.70.4.153).
+# Tailscale Serve/Funnel uses :443 only on tailscale0 (100.86.238.117), so
+# public HTTPS binds ens3 private IP — same NIC, Oracle maps public IP here.
+# Cloudflare SSL: Full / Full (strict) with Let's Encrypt on origin.
 
 {
-	# Replace with an address that receives Let's Encrypt expiry mail.
 	email admin@realairr.cc
 }
 
@@ -19,17 +17,16 @@
 	file_server
 }
 
-# HTTP only on :80 — Tailscale Serve already binds :443 on this host. With
-# Cloudflare proxied, visitors still get HTTPS from Cloudflare to origin :80
-# (SSL/TLS mode: Full or Flexible).
+# ACME HTTP-01 on :80 (bind public NIC only).
 http://beacle.realairr.cc {
+	bind 10.0.0.225
+	redir https://{host}{uri} permanent
+}
+
+https://beacle.realairr.cc {
+	bind 10.0.0.225
 	root * /var/www/beacle
 	import common_site
 }
 
-# Add more vhosts the same way, one root per site:
-#
-# something.realairr.cc {
-# 	root * /var/www/something
-# 	import common_site
-# }
+# More vhosts: copy blocks, set bind 10.0.0.225 and /var/www/<name>.

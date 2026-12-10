@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.11 (unreleased)
+
+### Changed
+
+- **Website** — the landing page and demo are served at
+  [beacle.realairr.cc](https://beacle.realairr.cc/) (oracle2, Caddy + Let's
+  Encrypt). GitHub Pages redirects to that domain. Deployment notes in
+  `deploy/sites-oracle2/`.
+
 ## 2.2.10 — 2026-12-09
 
 ### Added

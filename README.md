@@ -33,6 +33,8 @@
 
 A desktop panel for managing your VPS fleet, so you don't have to juggle SSH sessions across ten terminals anymore. Monitoring, Docker, systemd, reverse proxy, and a map of your infrastructure — all in one app.
 
+**Website:** [beacle.realairr.cc](https://beacle.realairr.cc/) (landing page and live demo).
+
 **Status: stable** — [2.2.10](https://github.com/realairr/beacle/releases/tag/2.2.10) is out, with builds for Windows, Linux and macOS.
 
 ---
