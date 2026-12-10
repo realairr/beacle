@@ -34,6 +34,9 @@
 
   /* nav */
   nav { position: sticky; top: 0; z-index: 20; background: rgba(10,12,11,.85); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+  .wip-bar { background: #171510; border-bottom: 1px solid var(--border); color: var(--dim); font-size: 13px; line-height: 1.5; text-align: center; padding: 8px 16px; }
+  .wip-bar .pill { display: inline-block; font-family: var(--mono); font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #0a0c0b; background: var(--warn); border-radius: 999px; padding: 1px 8px; margin-right: 8px; vertical-align: 1px; }
+  .wip-bar strong { color: var(--text); font-weight: 600; }
   nav .wrap { display: flex; align-items: center; height: 64px; gap: 28px; }
   nav .brand { font: 700 17px var(--mono); margin-right: auto; }
   nav .brand::before { content: ''; display: inline-block; width: 9px; height: 18px; background: var(--ok); margin-right: 8px; vertical-align: -3px; }
@@ -215,6 +218,8 @@
 </style>
 </head>
 <body>
+
+<div class="wip-bar"><span class="pill">beta</span><strong>Still under construction</strong> — expect rough edges, wobbly numbers and the odd bug. Please don't take everything here too seriously (yet).</div>
 
 <nav>
   <div class="wrap">
