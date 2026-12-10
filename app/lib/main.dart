@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -5,6 +7,7 @@ import 'backend/embedded_backend.dart';
 import 'paths.dart';
 import 'screens/onboarding/onboarding_screen.dart';
 import 'screens/shell.dart';
+import 'single_instance.dart';
 import 'state/app_state.dart';
 import 'tool_window.dart';
 import 'theme.dart';
@@ -21,6 +24,10 @@ void main(List<String> args) async {
   }
   // Leave the registry to the backend so it can recover a missing file.
   BeaclePaths.ensureDirs();
+  // One main panel only: a second launch (icon click while the first sits
+  // in the tray) focuses the running window and exits here, before it can
+  // start a second backend watchdog fighting over the same backend.
+  if (!SingleInstance.acquire()) exit(0);
   await EmbeddedBackend.instance.ensureRunning();
   // The saved theme, before the first frame, so it never flashes dark.
   applyPalette(paletteFor(AppThemeModeWire.fromWire(UserSettings.load().raw['theme'] as String?)));

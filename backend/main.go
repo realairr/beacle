@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -20,6 +21,18 @@ func main() {
 		dataDir       = flag.String("data", "./data", "data directory")
 	)
 	flag.Parse()
+
+	// One backend per data directory, taken before anything else starts:
+	// NewStore, plugins and the WireGuard service all write on startup, so a
+	// duplicate must die here, not on the occupied panel port minutes later.
+	instance, err := acquireInstanceLock(*dataDir)
+	if err != nil {
+		if errors.Is(err, errAlreadyRunning) {
+			log.Fatalf("beacle: %v — exiting instead of starting a second backend", err)
+		}
+		log.Fatalf("beacle: instance lock: %v", err)
+	}
+	defer instance.release()
 
 	store, err := NewStore(*dataDir)
 	if err != nil {

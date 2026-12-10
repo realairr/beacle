@@ -2,6 +2,20 @@
 
 ## 2.2.11 (unreleased)
 
+### Fixed
+
+- **One panel, one backend** — launching Beacle while it is already
+  running (for example clicking the icon while it sits in the tray) now
+  brings the existing window to the front instead of opening a second
+  panel. The backend likewise refuses to start twice for the same data
+  directory, so two watchdogs can no longer fight over one backend.
+
+- **Agent update timeout** — updating (or rolling back) an agent now allows
+  3 minutes instead of 20 seconds; the agent downloads the binary and
+  restarts, which a slow link (for example IPv6-only GCE) could not do in
+  20 seconds, leaving the panel showing a timeout while the VPS stayed
+  on the old version.
+
 ### Changed
 
 - **Website** — the landing page and demo are served at

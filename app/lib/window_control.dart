@@ -68,6 +68,19 @@ class WindowControl {
     if (Platform.isWindows) _Win32.allowSetForeground(pid);
   }
 
+  /// Brings another Beacle panel's window to the front — a second launch
+  /// that found the single-instance lock held. Best effort: Windows may
+  /// still refuse the foreground, but the window is un-hidden either way.
+  /// Other platforms just exit the duplicate; their windows stay put.
+  static Future<bool> focusProcess(int pid) async {
+    if (!Platform.isWindows || pid <= 0) return false;
+    try {
+      return _Win32.focusPid(pid);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> setTitle(String title) async {
     try {
       if (Platform.isWindows) return _Win32.setTitle(title);
@@ -131,6 +144,15 @@ class _Win32 {
       _user32.lookupFunction<Int32 Function(Pointer), int Function(Pointer)>('SetForegroundWindow');
   static final _allowSetForegroundWindow =
       _user32.lookupFunction<Int32 Function(Uint32), int Function(int)>('AllowSetForegroundWindow');
+  static final _getForegroundWindow =
+      _user32.lookupFunction<IntPtr Function(), int Function()>('GetForegroundWindow');
+  static final _attachThreadInput = _user32.lookupFunction<
+      Int32 Function(Uint32, Uint32, Int32),
+      int Function(int, int, int)>('AttachThreadInput');
+  static final _bringWindowToTop =
+      _user32.lookupFunction<Int32 Function(Pointer), int Function(Pointer)>('BringWindowToTop');
+  static final _getCurrentThreadId =
+      _kernel32.lookupFunction<Uint32 Function(), int Function()>('GetCurrentThreadId');
 
   static void allowSetForeground(int pid) => _allowSetForegroundWindow(pid);
 
@@ -218,6 +240,51 @@ class _Win32 {
     if (hwnd == null) return;
     if (_isIconic(hwnd) != 0) _showWindow(hwnd, 9); // SW_RESTORE
     _setForegroundWindow(hwnd);
+  }
+
+  /// Shows and foregrounds the main window of process [pid] (the already
+  /// running panel). A tray-hidden panel is a hidden top-level window, so
+  /// it is still found by enumeration. Foreground rights are borrowed by
+  /// temporarily attaching this thread's input to the current foreground
+  /// thread's — the standard way for a background process to raise a
+  /// window it does not own.
+  static bool focusPid(int pid) {
+    _found = null;
+    final cb = NativeCallable<_EnumProc>.isolateLocal(_enumCallback, exceptionalReturn: 0);
+    try {
+      _enumWindows(cb.nativeFunction, pid);
+    } finally {
+      cb.close();
+    }
+    final hwnd = _found;
+    if (hwnd == null) return false;
+    if (_isIconic(hwnd) != 0) {
+      _showWindow(hwnd, 9); // SW_RESTORE (also un-hides a tray window)
+    } else {
+      _showWindow(hwnd, 5); // SW_SHOW
+    }
+    final fg = Pointer.fromAddress(_getForegroundWindow());
+    if (fg == nullptr || fg == hwnd) {
+      _setForegroundWindow(hwnd);
+      return true;
+    }
+    final fgPid = calloc<Uint32>();
+    var attached = false;
+    try {
+      final fgThread = _getWindowThreadProcessId(fg, fgPid);
+      final myThread = _getCurrentThreadId();
+      if (fgThread != 0 && fgThread != myThread) {
+        attached = _attachThreadInput(myThread, fgThread, 1) != 0;
+      }
+      _bringWindowToTop(hwnd);
+      _setForegroundWindow(hwnd);
+    } finally {
+      if (attached) {
+        _attachThreadInput(_getCurrentThreadId(), _getWindowThreadProcessId(fg, fgPid), 0);
+      }
+      calloc.free(fgPid);
+    }
+    return true;
   }
 
   static void setTitle(String title) {
