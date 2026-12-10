@@ -1,14 +1,15 @@
 # Beacle website
 
-Source of the site published at <https://realairr.github.io/beacle/> (the
-`gh-pages` branch of this repo).
+**Production:** <https://beacle.realairr.cc/> — static files on **oracle2** behind
+Caddy (`deploy/sites-oracle2/`).
 
-- `index.html`, `favicon.ico`, `demo-poster.png` — the landing page. It is plain
-  HTML with inline CSS and a little JS; no build step.
-- `demo/` — the live demo, a Flutter web build of the panel against fake data.
-  Generated output: do not edit by hand.
-- `demo-src/` — the Flutter project the demo is built from. Demo-only: fake
-  backend, demo data, no real API calls.
+**Legacy:** <https://realairr.github.io/beacle/> only redirects to the domain
+above (thin `gh-pages` branch; republish with `publish-gh-pages-redirect.ps1`).
+
+- `index.html`, `favicon.ico`, `demo-poster.png` — landing page (plain HTML).
+- `demo/` — Flutter web build of the panel against fake data (generated; do not
+  edit by hand).
+- `demo-src/` — Flutter project used to build the demo.
 
 ## Rebuilding the demo
 
@@ -30,15 +31,7 @@ it when the demo is refreshed.
 
 ## Publishing
 
-The site is served from the `gh-pages` branch, not from `main`. Copy the files
-you changed (`index.html`, `demo/`, ...) onto that branch and push:
-
-```powershell
-git stash push -- site   # keep main clean while switching
-git checkout gh-pages
-# copy the changed files from the working tree, commit, push
-git checkout main
-git stash pop
-```
-
-GitHub Pages picks the push up within a minute.
+1. **oracle2:** sync files and reload Caddy if needed — see
+   `deploy/sites-oracle2/README.md`.
+2. **GitHub redirect:** run `site/publish-gh-pages-redirect.ps1` from repo root
+   when redirect HTML changes, then `git push origin gh-pages`.

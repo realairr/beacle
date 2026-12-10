@@ -1,0 +1,33 @@
+# Static sites on oracle2 (Oracle Cloud). DNS A/AAAA -> this host's public IP.
+# Install: see README.md in this folder.
+#
+# TLS: Let's Encrypt via HTTP-01 (ports 80 and 443 must be open on Oracle
+# security list + local firewall).
+
+{
+	# Replace with an address that receives Let's Encrypt expiry mail.
+	email admin@realairr.cc
+}
+
+(common_site) {
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+	file_server
+}
+
+# Beacle landing page + Flutter demo (contents of repo site/, synced to disk).
+beacle.realairr.cc {
+	root * /var/www/beacle
+	import common_site
+}
+
+# Add more vhosts the same way, one root per site:
+#
+# something.realairr.cc {
+# 	root * /var/www/something
+# 	import common_site
+# }
