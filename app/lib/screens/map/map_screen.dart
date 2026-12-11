@@ -14,10 +14,11 @@ import '../shell.dart';
 import 'world_geometry.dart';
 
 /// Aesthetic infrastructure map with a free camera: drag to pan, mouse
-/// wheel (or pinch, +/- buttons) to zoom, double-purpose continent rail
-/// to fly to a region. Map clicks open VPS cards; the rail can collapse
-/// away so the map fills the whole window.
-/// Left continent list zooms the camera; map clicks only open VPS cards (worldwide by default).
+/// wheel (or pinch, +/- buttons) to zoom, continent rail to fly to a
+/// region. The rail is a fixed column beside the map (never over it) and
+/// can collapse to a narrow strip. Selecting a continent only moves the
+/// camera — markers are culled by the viewport, never by the selection,
+/// so every server on screen stays lit. Map clicks open VPS cards.
 class MapScreen extends StatefulWidget {
   const MapScreen({super.key});
 
@@ -50,7 +51,8 @@ class _Cluster {
   });
 }
 
-List<_Cluster> _buildClusters(List<_Marker> markers, _Camera camera, {double clusterDistance = 22.0}) {
+List<_Cluster> _buildClusters(List<_Marker> markers, _Camera camera,
+    {double clusterDistance = 15.0}) {
   if (markers.isEmpty) return const [];
 
   final groups = <List<_Marker>>[];
@@ -62,7 +64,8 @@ List<_Cluster> _buildClusters(List<_Marker> markers, _Camera camera, {double clu
 
     for (var i = 0; i < groups.length; i++) {
       final gPos = groupPositions[i];
-      final isSameCoord = (m.world - groups[i].first.world).distanceSquared < 0.001;
+      final isSameCoord =
+          (m.world - groups[i].first.world).distanceSquared < 0.001;
       final isNearOnScreen = (screenPos - gPos).distance <= clusterDistance;
       if (isSameCoord || isNearOnScreen) {
         targetGroup = i;
@@ -92,18 +95,22 @@ List<_Cluster> _buildClusters(List<_Marker> markers, _Camera camera, {double clu
       ));
     } else {
       final count = list.length;
+      // Tight orbit: the ring hugs the dots instead of swallowing the
+      // geography around them (at world fit it used to rope in whole
+      // neighbouring countries). Dot size itself is unchanged.
       final radius = count == 2
-          ? 14.0
+          ? 10.0
           : count == 3
-              ? 16.0
+              ? 12.0
               : count == 4
-                  ? 18.0
-                  : (12.0 + count * 2.0).clamp(14.0, 36.0);
+                  ? 13.0
+                  : (8.0 + count * 1.6).clamp(11.0, 26.0);
 
       final items = <_ClusterItem>[];
       for (var j = 0; j < count; j++) {
         final angle = -math.pi / 2 + (j * 2 * math.pi / count);
-        final pos = center + Offset(radius * math.cos(angle), radius * math.sin(angle));
+        final pos =
+            center + Offset(radius * math.cos(angle), radius * math.sin(angle));
         items.add(_ClusterItem(list[j], pos));
       }
 
@@ -119,7 +126,8 @@ List<_Cluster> _buildClusters(List<_Marker> markers, _Camera camera, {double clu
 }
 
 class _ContinentDef {
-  const _ContinentDef(this.name, this.minLat, this.maxLat, this.minLon, this.maxLon);
+  const _ContinentDef(
+      this.name, this.minLat, this.maxLat, this.minLon, this.maxLon);
   final String name;
   final double minLat, maxLat, minLon, maxLon;
 
@@ -145,7 +153,10 @@ String _continentFor(Vps v) {
   final lon = v.longitude;
   if (lat == 0 && lon == 0) return 'Unknown';
   for (final c in _continents) {
-    if (lat >= c.minLat && lat <= c.maxLat && lon >= c.minLon && lon <= c.maxLon) {
+    if (lat >= c.minLat &&
+        lat <= c.maxLat &&
+        lon >= c.minLon &&
+        lon <= c.maxLon) {
       return c.name;
     }
   }
@@ -170,25 +181,42 @@ class _Camera {
       WorldGeometry.project(84, -180),
       WorldGeometry.project(-60, 180),
     );
-    final scale = math.min(viewport.width / rect.width, viewport.height / rect.height) * 0.98;
-    final origin = Offset(viewport.width / 2, viewport.height / 2) - rect.center * scale;
+    final scale =
+        math.min(viewport.width / rect.width, viewport.height / rect.height) *
+            0.98;
+    final origin =
+        Offset(viewport.width / 2, viewport.height / 2) - rect.center * scale;
     return _Camera(scale, origin);
   }
 
-  /// Keeps at least [margin] px of the world on screen, so a wild drag or
-  /// zoom cannot fling the map into the void with no way back. Also floors
-  /// the scale at the fit-world scale: the fitted view is the maximum
-  /// zoom-out, so the map never shrinks into empty space around it.
-  _Camera clamped(Size viewport, {double margin = 140}) {
-    final s = math.max(scale, fitWorld(viewport).scale);
+  /// Floors the scale at the fit-world scale (the fitted view is the
+  /// maximum zoom-out) and keeps the world covering the middle half of
+  /// the viewport on each axis: panning can slide the map, but never
+  /// push it mostly off-screen into empty space. At fit scale that pins
+  /// the fitted framing — no zooming or dragging past it.
+  _Camera clamped(Size viewport) {
+    final fit = fitWorld(viewport);
+    final s = math.max(scale, fit.scale);
     final w = WorldGeometry.worldW * s;
     final h = WorldGeometry.worldH * s;
-    double axis(double v, double lo, double hi) =>
-        v.clamp(math.min(lo, hi), math.max(lo, hi)).toDouble();
-    return _Camera(s, Offset(
-      axis(origin.dx, margin - w, viewport.width - margin),
-      axis(origin.dy, margin - h, viewport.height - margin),
-    ));
+    // Pan slack grows with zoom beyond fit: at fit scale the camera is
+    // pinned to the fitted framing (no dragging the world half
+    // off-screen, no empty void where zooming out left it), and the
+    // further in you zoom, the freer the pan — bounded always by the
+    // overlap rule (world covers the middle half of each axis).
+    double axis(double v, double disp, double vp, double fitOrigin) {
+      final slack = vp * 0.5 * (s / fit.scale - 1).clamp(0.0, 1.5);
+      final lo = math.max(vp * 0.75 - disp, fitOrigin - slack);
+      final hi = math.min(vp * 0.25, fitOrigin + slack);
+      return v.clamp(math.min(lo, hi), math.max(lo, hi)).toDouble();
+    }
+
+    return _Camera(
+        s,
+        Offset(
+          axis(origin.dx, w, viewport.width, fit.origin.dx),
+          axis(origin.dy, h, viewport.height, fit.origin.dy),
+        ));
   }
 
   static _Camera fitRect(Size viewport, Rect worldRect, {double padding = 56}) {
@@ -210,7 +238,8 @@ class _Camera {
       );
 }
 
-class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMixin {
+class _MapScreenState extends State<MapScreen>
+    with SingleTickerProviderStateMixin {
   WorldGeometry? geo;
   Vps? panelVps;
   String? selectedContinent;
@@ -233,7 +262,8 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
   @override
   void initState() {
     super.initState();
-    _camCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 780));
+    _camCtrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 780));
     _camCurve = CurvedAnimation(parent: _camCtrl, curve: Curves.easeInOutCubic);
     _camCtrl.value = 1;
     WorldGeometry.load().then((g) {
@@ -254,6 +284,10 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
   }
 
   void _animateCamera(_Camera target) {
+    // Animated flights obey the same floor/pan limits as wheel and pinch
+    // gestures — an unclamped continent fit could otherwise settle below
+    // the fit-world scale and read as a zoom-out past the whole world.
+    if (!_lastSize.isEmpty) target = target.clamped(_lastSize);
     _camFrom = _camera;
     _camTo = target;
     _camCtrl.forward(from: 0);
@@ -267,10 +301,14 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
     // keep the same world point centred instead of snapping back to fit.
     if (_freeCam && prev != Size.zero) {
       final cur = _camera;
-      final ratio = math.min(size.width / prev.width, size.height / prev.height);
+      final ratio =
+          math.min(size.width / prev.width, size.height / prev.height);
       final ns = cur.scale * ratio;
-      final centreWorld = (Offset(prev.width / 2, prev.height / 2) - cur.origin) / cur.scale;
-      final nc = _Camera(ns, Offset(size.width / 2, size.height / 2) - centreWorld * ns).clamped(size);
+      final centreWorld =
+          (Offset(prev.width / 2, prev.height / 2) - cur.origin) / cur.scale;
+      final nc = _Camera(
+              ns, Offset(size.width / 2, size.height / 2) - centreWorld * ns)
+          .clamped(size);
       _camFrom = nc;
       _camTo = nc;
       _camCtrl.value = 1;
@@ -311,12 +349,9 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
       return;
     }
     final def = _continents.firstWhere((c) => c.name == name);
-    setState(() {
-      selectedContinent = name;
-      // The open card would otherwise keep describing a marker the filter just
-      // hid, with no dot left on the map to match it.
-      if (panelVps != null && _continentFor(panelVps!) != name) panelVps = null;
-    });
+    // Selection only flies the camera; markers stay visible worldwide
+    // (culled by the viewport), so an open VPS card remains valid.
+    setState(() => selectedContinent = name);
     _animateCamera(_Camera.fitRect(size, def.worldRect));
   }
 
@@ -372,7 +407,8 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
   List<_Marker> _allMarkers(List<Vps> vpsList) {
     return vpsList
         .where((v) => v.latitude != 0 || v.longitude != 0)
-        .map((v) => _Marker(v, WorldGeometry.project(v.latitude, v.longitude), _continentFor(v)))
+        .map((v) => _Marker(v, WorldGeometry.project(v.latitude, v.longitude),
+            _continentFor(v)))
         .toList();
   }
 
@@ -385,18 +421,18 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
 
     return LayoutBuilder(builder: (ctx, constraints) {
       final full = Size(constraints.maxWidth, constraints.maxHeight);
-      // The map fills the window; the left bar floats over it (and can
-      // collapse to a pill) instead of taking a layout column.
-      final mapSize = Size(math.max(full.width, 1), math.max(full.height, 1));
+      // The rail is a fixed column beside the map, never over it: the map
+      // fills only the remaining width, and its fitted view is computed
+      // against that area alone.
+      final railW = _railOpen ? 176.0 : 54.0;
+      final mapSize =
+          Size(math.max(full.width - railW, 1), math.max(full.height, 1));
       _ensureBaseCamera(mapSize);
 
       final all = _allMarkers(state.vpsList);
-      // Selecting a continent both frames it and filters to it: the rail reads
-      // as a filter, so leaving unrelated markers fully lit made the counts
-      // beside each continent look wrong.
-      final markers = selectedContinent == null
-          ? all
-          : all.where((m) => m.continent == selectedContinent).toList();
+      // Selecting a continent flies the camera; it never filters markers.
+      // Visibility is the viewport's job (the cluster pass below), so a
+      // server on another continent stays lit whenever it is on screen.
 
       final counts = {for (final c in _continents) c.name: 0};
       for (final m in all) {
@@ -409,16 +445,20 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
         animation: _camCtrl,
         builder: (context, _) {
           final cam = _camera;
-          final clusters = _buildClusters(markers, cam);
+          // Cull clusters outside the viewport (with a small margin for
+          // glow/hover at the edges) — the only marker filter there is.
+          final viewport =
+              Rect.fromLTWH(0, 0, mapSize.width, mapSize.height).inflate(48);
+          final clusters = _buildClusters(all, cam)
+              .where((c) =>
+                  Rect.fromCircle(center: c.center, radius: c.radius + 16)
+                      .overlaps(viewport))
+              .toList();
 
-          return Stack(
+          return Row(
             children: [
-              // Map fills the whole area, hard-clipped at its edges.
-              Positioned(
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
+              _buildRail(counts, all.length, mapSize),
+              Expanded(
                 child: ClipRect(
                   child: Stack(
                     children: [
@@ -445,7 +485,8 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                             if (foundMarker != null) break;
                           }
 
-                          if (foundMarker?.vps.id != hoveredMarker?.vps.id || foundPos != hoveredPos) {
+                          if (foundMarker?.vps.id != hoveredMarker?.vps.id ||
+                              foundPos != hoveredPos) {
                             setState(() {
                               hoveredMarker = foundMarker;
                               hoveredPos = foundPos;
@@ -473,7 +514,8 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                             // 1. Check direct hit on marker dots
                             for (final c in clusters.reversed) {
                               for (final item in c.items.reversed) {
-                                if ((item.position - d.localPosition).distance < 13) {
+                                if ((item.position - d.localPosition).distance <
+                                    13) {
                                   context.read<AppState>().bumpActivity();
                                   setState(() => panelVps = item.marker.vps);
                                   return;
@@ -482,9 +524,12 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                             }
                             // 2. Check hit on cluster ring
                             for (final c in clusters.reversed) {
-                              if (c.items.length > 1 && (c.center - d.localPosition).distance <= c.radius + 8) {
+                              if (c.items.length > 1 &&
+                                  (c.center - d.localPosition).distance <=
+                                      c.radius + 8) {
                                 context.read<AppState>().bumpActivity();
-                                setState(() => panelVps = c.items.first.marker.vps);
+                                setState(
+                                    () => panelVps = c.items.first.marker.vps);
                                 return;
                               }
                             }
@@ -502,13 +547,20 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                           },
                           onScaleUpdate: (d) {
                             _panMoved = _panMoved ||
-                                (d.localFocalPoint - _scaleStartFocal).distance > 4 ||
+                                (d.localFocalPoint - _scaleStartFocal)
+                                        .distance >
+                                    4 ||
                                 d.scale != 1.0;
                             final fit = _Camera.fitWorld(mapSize).scale;
-                            final ns = (_scaleStartCam.scale * d.scale).clamp(fit, fit * 10).toDouble();
-                            final anchor = (_scaleStartFocal - _scaleStartCam.origin) / _scaleStartCam.scale;
+                            final ns = (_scaleStartCam.scale * d.scale)
+                                .clamp(fit, fit * 10)
+                                .toDouble();
+                            final anchor =
+                                (_scaleStartFocal - _scaleStartCam.origin) /
+                                    _scaleStartCam.scale;
                             _setCameraInstant(
-                              _Camera(ns, d.localFocalPoint - anchor * ns).clamped(mapSize),
+                              _Camera(ns, d.localFocalPoint - anchor * ns)
+                                  .clamped(mapSize),
                             );
                           },
                           onScaleEnd: (_) {
@@ -517,156 +569,141 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                           child: Listener(
                             onPointerSignal: (e) {
                               if (e is PointerScrollEvent) {
-                                final focal = _pointerPos ?? Offset(mapSize.width / 2, mapSize.height / 2);
-                                _zoomAt(focal, e.scrollDelta.dy > 0 ? 1 / 1.12 : 1.12, mapSize);
+                                final focal = _pointerPos ??
+                                    Offset(
+                                        mapSize.width / 2, mapSize.height / 2);
+                                _zoomAt(
+                                    focal,
+                                    e.scrollDelta.dy > 0 ? 1 / 1.12 : 1.12,
+                                    mapSize);
                               }
                             },
                             child: CustomPaint(
-                            size: mapSize,
-                            painter: _MapPainter(
-                              geo: geo!,
-                              camera: cam,
-                              clusters: clusters,
-                              selectedId: panelVps?.id,
-                              hoveredId: hoveredMarker?.vps.id,
-                              hoveredMarker: hoveredMarker,
-                              hoveredPos: hoveredPos,
-                              focusContinent: selectedContinent,
-                            ),
+                              size: mapSize,
+                              painter: _MapPainter(
+                                geo: geo!,
+                                camera: cam,
+                                clusters: clusters,
+                                selectedId: panelVps?.id,
+                                hoveredId: hoveredMarker?.vps.id,
+                                hoveredMarker: hoveredMarker,
+                                hoveredPos: hoveredPos,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                      if (!_railOpen)
-                        Positioned(
-                          left: 12,
-                          top: 12,
-                          child: GlassCard(
-                            padding: const EdgeInsets.all(3),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  icon: Icon(Icons.chevron_right, size: 16, color: BeacleColors.text),
-                                  visualDensity: VisualDensity.compact,
-                                  constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-                                  padding: EdgeInsets.zero,
-                                  onPressed: () => setState(() => _railOpen = true),
-                                ),
-                                _CamControls(
-                                  vertical: true,
-                                  onZoomIn: () => _zoomButtons(1.35),
-                                  onZoomOut: () => _zoomButtons(1 / 1.35),
-                                  onFit: _fitCamera,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                       if (panelVps != null)
                         Positioned(
                           right: 16,
                           top: 14,
                           child: _VpsMapCard(
-                            vps: state.vpsList.firstWhere((v) => v.id == panelVps!.id, orElse: () => panelVps!),
+                            vps: state.vpsList.firstWhere(
+                                (v) => v.id == panelVps!.id,
+                                orElse: () => panelVps!),
                             snap: state.snapshots[panelVps!.id],
                             onClose: () => setState(() => panelVps = null),
-                            onStats: () => AppShell.of(context).goToServer(panelVps!.id),
+                            onStats: () =>
+                                AppShell.of(context).goToServer(panelVps!.id),
                           ),
                         ),
                     ],
                   ),
                 ),
               ),
-
-              // Google-Maps-style floating bar: one glass panel on the
-              // left holding continents and zoom controls together, over
-              // a map that fills the whole window. Collapsed, it shrinks
-              // to a small vertical pill (chevron + zoom) at the same spot.
-              if (_railOpen)
-                Positioned(
-                  left: 12,
-                  top: 12,
-                  width: 176,
-                  child: GlassCard(
-                    padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
-                    child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // The whole header row collapses the bar, not
-                            // just the small chevron button in its corner.
-                            GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => setState(() => _railOpen = false),
-                              child: Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 2, 4, 10),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      context.l.t('mapContinents'),
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: 1.2,
-                                        color: BeacleColors.textDim,
-                                      ),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: Icon(Icons.chevron_left, size: 16, color: BeacleColors.textDim),
-                                    visualDensity: VisualDensity.compact,
-                                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-                                    padding: EdgeInsets.zero,
-                                    onPressed: () => setState(() => _railOpen = false),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            ),
-                            for (final c in _continents)
-                              _ContinentRow(
-                                name: c.name,
-                                count: counts[c.name] ?? 0,
-                                selected: selectedContinent == c.name,
-                                onTap: () => _selectContinent(c.name, mapSize),
-                              ),
-                            Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              child: Divider(height: 1, color: BeacleColors.border),
-                            ),
-                            _ContinentRow(
-                              name: 'World',
-                              count: all.length,
-                              selected: selectedContinent == null,
-                              dim: selectedContinent != null,
-                              onTap: () {
-                                context.read<AppState>().bumpActivity();
-                                _freeCam = false;
-                                setState(() => selectedContinent = null);
-                                _animateCamera(_Camera.fitWorld(mapSize));
-                              },
-                            ),
-                            Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              child: Divider(height: 1, color: BeacleColors.border),
-                            ),
-                            _CamControls(
-                              onZoomIn: () => _zoomButtons(1.35),
-                              onZoomOut: () => _zoomButtons(1 / 1.35),
-                              onFit: _fitCamera,
-                            ),
-                            const SizedBox(height: 4),
-                          ],
-                        ),
-                      ),
-                    ),
             ],
           );
         },
       );
     });
+  }
+
+  /// Fixed left column beside the map: continent fly-tos on top, zoom
+  /// controls pinned to the bottom. Collapsed it narrows to a strip with
+  /// just the expand chevron and vertical zoom buttons. No floating card
+  /// and no decorative header — the rows are the content.
+  Widget _buildRail(Map<String, int> counts, int total, Size mapSize) {
+    final decoration = BoxDecoration(
+      color: BeacleColors.surface,
+      border: Border(right: BorderSide(color: BeacleColors.border)),
+    );
+    void zoomIn() => _zoomButtons(1.35);
+    void zoomOut() => _zoomButtons(1 / 1.35);
+    if (!_railOpen) {
+      return Container(
+        width: 54,
+        decoration: decoration,
+        child: Column(
+          children: [
+            const SizedBox(height: 10),
+            IconButton(
+              icon:
+                  Icon(Icons.chevron_right, size: 16, color: BeacleColors.text),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+              padding: EdgeInsets.zero,
+              onPressed: () => setState(() => _railOpen = true),
+            ),
+            const SizedBox(height: 8),
+            _CamControls(
+                vertical: true,
+                onZoomIn: zoomIn,
+                onZoomOut: zoomOut,
+                onFit: _fitCamera),
+          ],
+        ),
+      );
+    }
+    return Container(
+      width: 176,
+      decoration: decoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: Alignment.centerRight,
+            child: IconButton(
+              icon: Icon(Icons.chevron_left,
+                  size: 16, color: BeacleColors.textDim),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+              padding: EdgeInsets.zero,
+              onPressed: () => setState(() => _railOpen = false),
+            ),
+          ),
+          for (final c in _continents)
+            _ContinentRow(
+              name: c.name,
+              count: counts[c.name] ?? 0,
+              selected: selectedContinent == c.name,
+              onTap: () => _selectContinent(c.name, mapSize),
+            ),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Divider(height: 1, color: BeacleColors.border),
+          ),
+          _ContinentRow(
+            name: 'World',
+            count: total,
+            selected: selectedContinent == null,
+            dim: selectedContinent != null,
+            onTap: () {
+              context.read<AppState>().bumpActivity();
+              _freeCam = false;
+              setState(() => selectedContinent = null);
+              _animateCamera(_Camera.fitWorld(mapSize));
+            },
+          ),
+          const Spacer(),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Divider(height: 1, color: BeacleColors.border),
+          ),
+          _CamControls(onZoomIn: zoomIn, onZoomOut: zoomOut, onFit: _fitCamera),
+          const SizedBox(height: 10),
+        ],
+      ),
+    );
   }
 }
 
@@ -677,9 +714,14 @@ class _CamControls extends StatelessWidget {
   final VoidCallback onZoomOut;
   final VoidCallback onFit;
   final bool vertical;
-  const _CamControls({required this.onZoomIn, required this.onZoomOut, required this.onFit, this.vertical = false});
+  const _CamControls(
+      {required this.onZoomIn,
+      required this.onZoomOut,
+      required this.onFit,
+      this.vertical = false});
 
-  Widget _btn(BuildContext context, IconData icon, VoidCallback onPressed) => IconButton(
+  Widget _btn(BuildContext context, IconData icon, VoidCallback onPressed) =>
+      IconButton(
         icon: Icon(icon, size: 15, color: BeacleColors.text),
         visualDensity: VisualDensity.compact,
         constraints: const BoxConstraints.tightFor(width: 28, height: 28),
@@ -696,7 +738,9 @@ class _CamControls extends StatelessWidget {
     ];
     return vertical
         ? Column(mainAxisSize: MainAxisSize.min, children: buttons)
-        : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: buttons);
+        : Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: buttons);
   }
 }
 
@@ -741,7 +785,9 @@ class _ContinentRowState extends State<_ContinentRow> {
                     ? BeacleColors.hover
                     : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
-            border: widget.selected ? Border.all(color: BeacleColors.borderGlow) : null,
+            border: widget.selected
+                ? Border.all(color: BeacleColors.borderGlow)
+                : null,
           ),
           child: Row(
             children: [
@@ -750,8 +796,10 @@ class _ContinentRowState extends State<_ContinentRow> {
                   context.l.t('mapC_${widget.name}'),
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w400,
-                    color: widget.dim ? BeacleColors.textDim : BeacleColors.text,
+                    fontWeight:
+                        widget.selected ? FontWeight.w600 : FontWeight.w400,
+                    color:
+                        widget.dim ? BeacleColors.textDim : BeacleColors.text,
                   ),
                 ),
               ),
@@ -760,7 +808,9 @@ class _ContinentRowState extends State<_ContinentRow> {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: widget.count > 0 ? BeacleColors.text : BeacleColors.textDim,
+                  color: widget.count > 0
+                      ? BeacleColors.text
+                      : BeacleColors.textDim,
                 ),
               ),
             ],
@@ -802,10 +852,13 @@ class _VpsMapCard extends StatelessWidget {
                   StatusDot(vps.status, size: 9),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(vps.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    child: Text(vps.name,
+                        style: const TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w600)),
                   ),
                   IconButton(
-                    icon: Icon(Icons.close, size: 16, color: BeacleColors.textDim),
+                    icon: Icon(Icons.close,
+                        size: 16, color: BeacleColors.textDim),
                     visualDensity: VisualDensity.compact,
                     onPressed: onClose,
                   ),
@@ -818,31 +871,55 @@ class _VpsMapCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(vps.host, style: TextStyle(fontSize: 11, color: BeacleColors.textDim, fontFamily: 'Consolas')),
+                  Text(vps.host,
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: BeacleColors.textDim,
+                          fontFamily: 'Consolas')),
                   if (vps.publicIp.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(context.l.f('mapPublic', {'ip': vps.publicIp}), style: TextStyle(fontSize: 11, color: BeacleColors.textDim, fontFamily: 'Consolas')),
+                    Text(context.l.f('mapPublic', {'ip': vps.publicIp}),
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: BeacleColors.textDim,
+                            fontFamily: 'Consolas')),
                   ],
                   if (vps.location.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(vps.location, style: TextStyle(fontSize: 11, color: BeacleColors.textDim)),
+                    Text(vps.location,
+                        style: TextStyle(
+                            fontSize: 11, color: BeacleColors.textDim)),
                   ],
                   const SizedBox(height: 14),
                   if (m != null) ...[
                     MetricBar(label: 'CPU', percent: m.cpuPercent),
                     const SizedBox(height: 10),
-                    MetricBar(label: 'RAM', percent: m.memPercent, detail: '${fmtBytes(m.memUsedBytes)} / ${fmtBytes(m.memTotalBytes)}'),
+                    MetricBar(
+                        label: 'RAM',
+                        percent: m.memPercent,
+                        detail:
+                            '${fmtBytes(m.memUsedBytes)} / ${fmtBytes(m.memTotalBytes)}'),
                     if (m.disks.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      MetricBar(label: context.l.t('mapDisk'), percent: m.disks.first.usedPercent),
+                      MetricBar(
+                          label: context.l.t('mapDisk'),
+                          percent: m.disks.first.usedPercent),
                     ],
                     const SizedBox(height: 12),
                     Text(
-                      '${context.l.f('srvCoresLoad', {'n': m.cpuCores, 'load': m.load1.toStringAsFixed(2)})} · ${context.l.f('mapUp', {'t': context.l.uptime(m.uptimeSeconds)})}',
-                      style: TextStyle(fontSize: 11, color: BeacleColors.textDim),
+                      '${context.l.f('srvCoresLoad', {
+                            'n': m.cpuCores,
+                            'load': m.load1.toStringAsFixed(2)
+                          })} · ${context.l.f('mapUp', {
+                            't': context.l.uptime(m.uptimeSeconds)
+                          })}',
+                      style:
+                          TextStyle(fontSize: 11, color: BeacleColors.textDim),
                     ),
                   ] else
-                    Text(context.l.t('svcWaiting'), style: TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+                    Text(context.l.t('svcWaiting'),
+                        style: TextStyle(
+                            fontSize: 12, color: BeacleColors.textDim)),
                 ],
               ),
             ),
@@ -850,7 +927,8 @@ class _VpsMapCard extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
               child: SizedBox(
                 width: double.infinity,
-                child: SmallButton(context.l.t('actStats'), icon: Icons.dns_outlined, onPressed: onStats),
+                child: SmallButton(context.l.t('actStats'),
+                    icon: Icons.dns_outlined, onPressed: onStats),
               ),
             ),
           ],
@@ -868,7 +946,6 @@ class _MapPainter extends CustomPainter {
   final String? hoveredId;
   final _Marker? hoveredMarker;
   final Offset? hoveredPos;
-  final String? focusContinent;
 
   _MapPainter({
     required this.geo,
@@ -878,7 +955,6 @@ class _MapPainter extends CustomPainter {
     required this.hoveredId,
     required this.hoveredMarker,
     required this.hoveredPos,
-    required this.focusContinent,
   });
 
   @override
@@ -893,20 +969,9 @@ class _MapPainter extends CustomPainter {
     canvas.translate(camera.origin.dx, camera.origin.dy);
     canvas.scale(camera.scale);
 
-    // Soft focus ring when a continent is selected
-    if (focusContinent != null) {
-      final def = _continents.firstWhere((c) => c.name == focusContinent);
-      final r = def.worldRect.inflate(28);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(r, const Radius.circular(40)),
-        Paint()
-          ..color = BeacleColors.palette.mapFocus
-          ..style = PaintingStyle.fill,
-      );
-    }
-
     // Land fill
-    canvas.drawPath(geo.landPath, Paint()..color = BeacleColors.palette.mapLand);
+    canvas.drawPath(
+        geo.landPath, Paint()..color = BeacleColors.palette.mapLand);
     // Coastline / land outline sketches
     canvas.drawPath(
       geo.landPath,
@@ -944,7 +1009,7 @@ class _MapPainter extends CustomPainter {
         // Enclosing circular backdrop
         canvas.drawCircle(
           cluster.center,
-          cluster.radius + 8,
+          cluster.radius + 5,
           Paint()..color = BeacleColors.palette.mapClusterBg,
         );
 
@@ -985,7 +1050,9 @@ class _MapPainter extends CustomPainter {
         canvas.drawCircle(
           pos,
           hot ? 11 : (hovered ? 9 : 8),
-          Paint()..color = color.withValues(alpha: hot ? 0.35 : (hovered ? 0.28 : 0.18)),
+          Paint()
+            ..color =
+                color.withValues(alpha: hot ? 0.35 : (hovered ? 0.28 : 0.18)),
         );
 
         // Dot body
@@ -1019,9 +1086,13 @@ class _MapPainter extends CustomPainter {
     }
 
     // Hover tooltip
-    if (hoveredMarker != null && hoveredPos != null && selectedId != hoveredMarker!.vps.id) {
+    if (hoveredMarker != null &&
+        hoveredPos != null &&
+        selectedId != hoveredMarker!.vps.id) {
       final name = hoveredMarker!.vps.name;
-      final loc = hoveredMarker!.vps.location.isNotEmpty ? ' · ${hoveredMarker!.vps.location}' : '';
+      final loc = hoveredMarker!.vps.location.isNotEmpty
+          ? ' · ${hoveredMarker!.vps.location}'
+          : '';
       final text = '$name$loc';
 
       final textPainter = TextPainter(
@@ -1044,11 +1115,13 @@ class _MapPainter extends CustomPainter {
       var tipX = hoveredPos!.dx - boxW / 2;
       var tipY = hoveredPos!.dy - boxH - 12;
       if (tipX < 8) tipX = 8;
-      if (tipX + boxW > canvasSize.width - 8) tipX = canvasSize.width - 8 - boxW;
+      if (tipX + boxW > canvasSize.width - 8)
+        tipX = canvasSize.width - 8 - boxW;
       if (tipY < 8) tipY = hoveredPos!.dy + 14;
 
       final tipRect = Rect.fromLTWH(tipX, tipY, boxW, boxH);
-      final tipRRect = RRect.fromRectAndRadius(tipRect, const Radius.circular(6));
+      final tipRRect =
+          RRect.fromRectAndRadius(tipRect, const Radius.circular(6));
 
       canvas.drawRRect(
         tipRRect,
@@ -1075,6 +1148,5 @@ class _MapPainter extends CustomPainter {
       old.clusters.length != clusters.length ||
       old.selectedId != selectedId ||
       old.hoveredId != hoveredId ||
-      old.hoveredPos != hoveredPos ||
-      old.focusContinent != focusContinent;
+      old.hoveredPos != hoveredPos;
 }
