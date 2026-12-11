@@ -501,18 +501,58 @@ class _FilesScreenState extends State<FilesScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             children: [
-              DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: vps.id,
-                  dropdownColor: BeacleColors.surfaceHi,
-                  style: TextStyle(fontSize: 13, color: BeacleColors.text),
-                  items: [
-                    for (final v in hosts)
-                      DropdownMenuItem(
-                          value: v.id,
-                          child: Row(children: [StatusDot(v.status, size: 7), const SizedBox(width: 8), Text(v.name)]))
-                  ],
-                  onChanged: (v) => setState(() => selectedId = v),
+              // A PopupMenuButton, not a DropdownButton: the dropdown builds
+              // its items twice (a measuring pass, then the real menu in a
+              // scrollable) and repaints them through its 300 ms grow
+              // animation, which read as the VPS list lagging its way out.
+              // The popup builds its items once, animates in half the time,
+              // and its items carry plain dots — no blurred shadow to
+              // re-raster on every animation frame.
+              PopupMenuButton<String>(
+                initialValue: vps.id,
+                tooltip: '',
+                color: BeacleColors.surfaceHi,
+                elevation: 4,
+                popUpAnimationStyle: const AnimationStyle(
+                    duration: Duration(milliseconds: 150),
+                    curve: Curves.easeOut),
+                onSelected: (v) => setState(() => selectedId = v),
+                itemBuilder: (_) => [
+                  for (final h in hosts)
+                    PopupMenuItem(
+                      value: h.id,
+                      height: 38,
+                      child: Row(children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: BeacleColors.statusColor(h.status)),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(h.name,
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: BeacleColors.text,
+                                fontWeight: h.id == vps.id
+                                    ? FontWeight.w600
+                                    : FontWeight.w400)),
+                      ]),
+                    ),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 6, vertical: 8),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    StatusDot(vps.status, size: 7),
+                    const SizedBox(width: 8),
+                    Text(vps.name,
+                        style: TextStyle(
+                            fontSize: 13, color: BeacleColors.text)),
+                    Icon(Icons.arrow_drop_down,
+                        size: 18, color: BeacleColors.textDim),
+                  ]),
                 ),
               ),
               const SizedBox(width: 12),

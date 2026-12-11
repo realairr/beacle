@@ -152,4 +152,68 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(minutes: 3));
   });
+
+  // The VPS picker used to be a DropdownButton: opening it builds the menu
+  // items twice (a measuring pass, then the real menu in a scrollable) and
+  // repaints them through a 300 ms grow animation — on the desktop that
+  // read as the list lagging its way out. The picker is a PopupMenuButton
+  // now: items built once, shorter animation, no shadowed dots inside the
+  // menu items to re-raster every frame. Behaviour must stay the same:
+  // open, pick the other server, the picker shows it.
+  testWidgets('the Files VPS picker opens a menu and switches server',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final state = _State();
+    final now = DateTime.now().toUtc().toIso8601String();
+    state.vpsList = [
+      Vps.fromJson({
+        'id': 'a',
+        'name': 'web-1',
+        'host': '10.0.0.1',
+        'status': 'online',
+        'last_seen': now,
+      }),
+      Vps.fromJson({
+        'id': 'b',
+        'name': 'db-1',
+        'host': '10.0.0.2',
+        'status': 'offline',
+        'last_seen': now,
+      }),
+    ];
+    state.snapshots['a'] = VpsSnapshot.fromJson(const {});
+    state.snapshots['b'] = VpsSnapshot.fromJson(const {});
+    await tester.pumpWidget(ChangeNotifierProvider<AppState>.value(
+      value: state,
+      child: const MaterialApp(home: Scaffold(body: FilesScreen())),
+    ));
+    await tester.pumpAndSettle();
+
+    // The file rows carry their own PopupMenuButtons; the picker is the
+    // first one in the tree (it sits in the top bar, above the list).
+    final picker = find.byType(PopupMenuButton<String>).first;
+    expect(picker, findsOneWidget,
+        reason: 'the VPS picker must be the lightweight popup button');
+    expect(
+        find.descendant(of: picker, matching: find.text('web-1')),
+        findsOneWidget);
+
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(find.text('db-1'), findsWidgets,
+        reason: 'opening the picker lists the other server');
+
+    await tester.tap(find.text('db-1').last);
+    await tester.pumpAndSettle();
+    expect(
+        find.descendant(of: picker, matching: find.text('db-1')),
+        findsOneWidget,
+        reason: 'after picking, the picker shows the new server');
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(minutes: 3));
+  });
 }
