@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.2.13 — 2026-12-11
+
+### Fixed
+
+- **World map framing and markers** — zooming out stops at the centered
+  fitted world view; panning can no longer drag the world mostly
+  off-screen at fit scale. Selecting a continent now only flies the
+  camera there: markers on other continents remain visible whenever
+  they are on screen. The translucent rectangle drawn over the selected
+  continent has been removed.
+
+### Changed
+
+- **Map rail layout** — continent and zoom controls now sit in a fixed
+  column beside the map instead of floating over it, and collapse to a
+  narrow strip. The map fills the remaining width.
+
+- **Map clusters** — the grouping distance and cluster rings are smaller,
+  so nearby servers are less likely to be roped into one large circle at
+  world view. The marker dots themselves are unchanged.
+
 ## 2.2.12 — 2026-12-11
 
 ### Fixed
