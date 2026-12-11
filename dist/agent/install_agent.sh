@@ -30,6 +30,23 @@ INSTALL_DIR=/opt/beacle-agent
 CONFIG="$INSTALL_DIR/config.json"
 BIN="$INSTALL_DIR/beacle-agent"
 
+# Init system: systemd hosts keep the unit at the bottom; Alpine/OpenRC
+# hosts have no systemd at all (no /etc/systemd, no systemctl) and get an
+# OpenRC service instead. The agent binary itself is static, so it runs
+# on musl unchanged — only service registration differs.
+INIT=systemd
+if ! command -v systemctl >/dev/null 2>&1 && command -v rc-service >/dev/null 2>&1; then
+  INIT=openrc
+fi
+svc_stop() {
+  if [ "$INIT" = openrc ]; then rc-service beacle-agent stop 2>/dev/null || true;
+  else systemctl stop beacle-agent 2>/dev/null || true; fi
+}
+svc_start() {
+  if [ "$INIT" = openrc ]; then rc-service beacle-agent start 2>/dev/null || true;
+  else systemctl start beacle-agent 2>/dev/null || true; fi
+}
+
 if [ "$MODE" = tailscale ] && [ -z "$BACKEND_URL" ]; then
   echo "beacle: pass backend URL: curl -fsSL .../install_agent.sh | sudo bash -s -- http://100.x.x.x:9930" >&2
   exit 1
@@ -61,13 +78,13 @@ rm -f "$INSTALL_DIR/versions/github.stamp"
 
 if [ "$MODE" = wireguard ]; then
   # The running agent may hold the tunnel port from an earlier install.
-  systemctl stop beacle-agent 2>/dev/null || true
+  svc_stop
   # The agent writes its own config from the token (0600, other settings
   # kept) and prints the UDP port it will listen on.
   if ! WG_PORT="$("$BIN" -config "$CONFIG" -join "$JOIN")"; then
     echo "beacle: could not apply the join token (copy the whole command again from Beacle)" >&2
     # The config was not touched; bring back whatever was running before.
-    systemctl start beacle-agent 2>/dev/null || true
+    svc_start
     exit 1
   fi
   if command -v ss >/dev/null 2>&1 && ss -uln | awk '{print $4}' | grep -Eq "[:.]$WG_PORT\$"; then
@@ -140,6 +157,34 @@ fi
 
 # GOMEMLIMIT is a soft ceiling: the GC works harder near it instead of the
 # heap growing into the memory a small VPS needs for its actual workload.
+if [ "$INIT" = openrc ]; then
+  cat > /etc/init.d/beacle-agent <<'EOF'
+#!/sbin/openrc-run
+# Beacle VPS Agent — installed by install_agent.sh on Alpine/OpenRC.
+name="Beacle VPS Agent"
+description="Beacle VPS Agent"
+supervisor="supervise-daemon"
+command="/opt/beacle-agent/beacle-agent"
+command_args="-config /opt/beacle-agent/config.json"
+command_background=yes
+pidfile="/run/$RC_SVCNAME.pid"
+output_log="/var/log/beacle-agent.log"
+error_log="/var/log/beacle-agent.log"
+
+depend() {
+    need net
+    use tailscaled
+}
+
+start_pre() {
+    export GOMEMLIMIT=32MiB
+    export GOGC=50
+}
+EOF
+  chmod +x /etc/init.d/beacle-agent
+  rc-update add beacle-agent default
+  rc-service beacle-agent restart
+else
 cat > /etc/systemd/system/beacle-agent.service <<EOF
 [Unit]
 Description=Beacle VPS Agent
@@ -163,6 +208,7 @@ EOF
 systemctl daemon-reload
 systemctl enable beacle-agent
 systemctl restart beacle-agent
+fi
 
 if [ "$MODE" = wireguard ]; then
   echo "[beacle] agent running — waiting for the panel on udp/$WG_PORT"

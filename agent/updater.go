@@ -164,7 +164,7 @@ func (u *Updater) Update(tag string) (string, error) {
 	if err := os.Rename(tmp, bin); err != nil {
 		return "", fmt.Errorf("swap binary: %w", err)
 	}
-	u.restartSoon()
+	u.restartSoon(bin)
 	return fmt.Sprintf("downloaded %s (%.1f MB) from %s, restarting",
 		shared.AgentGitHubAssetName(runtime.GOARCH),
 		float64(n)/(1024*1024), url), nil
@@ -206,15 +206,27 @@ func (u *Updater) Rollback() (string, error) {
 		return "", err
 	}
 	_ = os.Remove(u.stampPath(bin))
-	u.restartSoon()
+	u.restartSoon(bin)
 	return "rolled back to previous version, restarting", nil
 }
 
-func (u *Updater) restartSoon() {
+func (u *Updater) restartSoon(bin string) {
 	go func() {
 		time.Sleep(500 * time.Millisecond)
 		if runtime.GOOS == "linux" {
 			if err := exec.Command("systemctl", "restart", "beacle-agent").Start(); err == nil {
+				return
+			}
+			// OpenRC (Alpine has no systemctl): rc-service restart stops
+			// this process and starts the binary just swapped in. Exit
+			// promptly so its stop phase is not waiting on a zombie.
+			if err := exec.Command("rc-service", "beacle-agent", "restart").Start(); err == nil {
+				time.Sleep(200 * time.Millisecond)
+				os.Exit(0)
+			}
+			// No init glue at all (manual run): replace our own image with
+			// the new binary in-place, same PID, no orphan overlap.
+			if err := reexec(bin); err == nil {
 				return
 			}
 		}
