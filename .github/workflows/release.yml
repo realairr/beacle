@@ -69,6 +69,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # flutter-action's setup.sh unpacks the Flutter zip with `unzip`,
+      # which recent windows runner images no longer ship (2.2.11 run:
+      # "unzip: command not found", exit 127, before any build step).
+      - name: Install unzip
+        shell: pwsh
+        run: choco install unzip -y --no-progress
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
