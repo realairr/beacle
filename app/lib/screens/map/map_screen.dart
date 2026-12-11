@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,7 +13,10 @@ import '../../widgets/common.dart';
 import '../shell.dart';
 import 'world_geometry.dart';
 
-/// Aesthetic infrastructure map — no free pan/zoom.
+/// Aesthetic infrastructure map with a free camera: drag to pan, mouse
+/// wheel (or pinch, +/- buttons) to zoom, double-purpose continent rail
+/// to fly to a region. Map clicks open VPS cards; the rail can collapse
+/// away so the map fills the whole window.
 /// Left continent list zooms the camera; map clicks only open VPS cards (worldwide by default).
 class MapScreen extends StatefulWidget {
   const MapScreen({super.key});
@@ -159,12 +163,32 @@ class _Camera {
   final Offset origin;
 
   static _Camera fitWorld(Size viewport) {
-    final scale = math.min(viewport.width / WorldGeometry.worldW, viewport.height / WorldGeometry.worldH) * 0.9;
-    final origin = Offset(
-      (viewport.width - WorldGeometry.worldW * scale) / 2,
-      (viewport.height - WorldGeometry.worldH * scale) / 2,
+    // Fit the inhabited band (84N..60S), not the full 90S..90N projection:
+    // the polar ocean rows in the 2000x1000 canvas are empty space that
+    // shrank the continents on wide windows. Longitude stays full width.
+    final rect = Rect.fromPoints(
+      WorldGeometry.project(84, -180),
+      WorldGeometry.project(-60, 180),
     );
+    final scale = math.min(viewport.width / rect.width, viewport.height / rect.height) * 0.98;
+    final origin = Offset(viewport.width / 2, viewport.height / 2) - rect.center * scale;
     return _Camera(scale, origin);
+  }
+
+  /// Keeps at least [margin] px of the world on screen, so a wild drag or
+  /// zoom cannot fling the map into the void with no way back. Also floors
+  /// the scale at the fit-world scale: the fitted view is the maximum
+  /// zoom-out, so the map never shrinks into empty space around it.
+  _Camera clamped(Size viewport, {double margin = 140}) {
+    final s = math.max(scale, fitWorld(viewport).scale);
+    final w = WorldGeometry.worldW * s;
+    final h = WorldGeometry.worldH * s;
+    double axis(double v, double lo, double hi) =>
+        v.clamp(math.min(lo, hi), math.max(lo, hi)).toDouble();
+    return _Camera(s, Offset(
+      axis(origin.dx, margin - w, viewport.width - margin),
+      axis(origin.dy, margin - h, viewport.height - margin),
+    ));
   }
 
   static _Camera fitRect(Size viewport, Rect worldRect, {double padding = 56}) {
@@ -192,6 +216,13 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
   String? selectedContinent;
   _Marker? hoveredMarker;
   Offset? hoveredPos;
+  Offset? _pointerPos;
+  bool _railOpen = true;
+  bool _freeCam = false;
+  bool _dragging = false;
+  bool _panMoved = false;
+  _Camera _scaleStartCam = const _Camera(0.5, Offset.zero);
+  Offset _scaleStartFocal = Offset.zero;
 
   late final AnimationController _camCtrl;
   late final CurvedAnimation _camCurve;
@@ -232,6 +263,19 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
     if (size == _lastSize || size.isEmpty) return;
     final prev = _lastSize;
     _lastSize = size;
+    // A hand-moved camera survives a resize (rail collapse, window drag):
+    // keep the same world point centred instead of snapping back to fit.
+    if (_freeCam && prev != Size.zero) {
+      final cur = _camera;
+      final ratio = math.min(size.width / prev.width, size.height / prev.height);
+      final ns = cur.scale * ratio;
+      final centreWorld = (Offset(prev.width / 2, prev.height / 2) - cur.origin) / cur.scale;
+      final nc = _Camera(ns, Offset(size.width / 2, size.height / 2) - centreWorld * ns).clamped(size);
+      _camFrom = nc;
+      _camTo = nc;
+      _camCtrl.value = 1;
+      return;
+    }
     final world = _Camera.fitWorld(size);
     if (selectedContinent == null) {
       if (prev == Size.zero) {
@@ -260,6 +304,7 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
 
   void _selectContinent(String name, Size size) {
     context.read<AppState>().bumpActivity();
+    _freeCam = false;
     if (selectedContinent == name) {
       setState(() => selectedContinent = null);
       _animateCamera(_Camera.fitWorld(size));
@@ -276,9 +321,52 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
   }
 
   void _resetToWorld(Size size) {
+    // Clicking empty space leaves a continent view; a hand-moved free
+    // camera stays put (the fit button is the way back).
     if (selectedContinent == null) return;
+    _freeCam = false;
     setState(() => selectedContinent = null);
     _animateCamera(_Camera.fitWorld(size));
+  }
+
+  /// Instant (unanimated) camera set for wheel/pinch/drag. [anchorWorld] is
+  /// the world point that must stay under [focal] at the new scale.
+  void _setCameraInstant(_Camera cam) {
+    setState(() {
+      _freeCam = true;
+      _camFrom = cam;
+      _camTo = cam;
+      _camCtrl.value = 1;
+    });
+  }
+
+  void _zoomAt(Offset focal, double factor, Size viewport) {
+    final cur = _camera;
+    _camCtrl.stop();
+    final fit = _Camera.fitWorld(viewport).scale;
+    final ns = (cur.scale * factor).clamp(fit, fit * 10).toDouble();
+    final anchor = (focal - cur.origin) / cur.scale;
+    _setCameraInstant(_Camera(ns, focal - anchor * ns).clamped(viewport));
+  }
+
+  void _zoomButtons(double factor) {
+    final size = _lastSize;
+    if (size.isEmpty) return;
+    context.read<AppState>().bumpActivity();
+    _zoomAt(Offset(size.width / 2, size.height / 2), factor, size);
+  }
+
+  void _fitCamera() {
+    final size = _lastSize;
+    if (size.isEmpty) return;
+    context.read<AppState>().bumpActivity();
+    _freeCam = false;
+    if (selectedContinent != null) {
+      final def = _continents.firstWhere((c) => c.name == selectedContinent);
+      _animateCamera(_Camera.fitRect(size, def.worldRect));
+    } else {
+      _animateCamera(_Camera.fitWorld(size));
+    }
   }
 
   List<_Marker> _allMarkers(List<Vps> vpsList) {
@@ -297,8 +385,9 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
 
     return LayoutBuilder(builder: (ctx, constraints) {
       final full = Size(constraints.maxWidth, constraints.maxHeight);
-      const sideW = 176.0;
-      final mapSize = Size(math.max(full.width - sideW, 1), full.height);
+      // The map fills the window; the left bar floats over it (and can
+      // collapse to a pill) instead of taking a layout column.
+      final mapSize = Size(math.max(full.width, 1), math.max(full.height, 1));
       _ensureBaseCamera(mapSize);
 
       final all = _allMarkers(state.vpsList);
@@ -324,9 +413,9 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
 
           return Stack(
             children: [
-              // Map sits to the right of the continent rail and is hard-clipped.
+              // Map fills the whole area, hard-clipped at its edges.
               Positioned(
-                left: sideW,
+                left: 0,
                 top: 0,
                 right: 0,
                 bottom: 0,
@@ -334,8 +423,13 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                   child: Stack(
                     children: [
                       MouseRegion(
-                        cursor: hoveredMarker != null ? SystemMouseCursors.click : SystemMouseCursors.basic,
+                        cursor: _dragging
+                            ? SystemMouseCursors.grabbing
+                            : hoveredMarker != null
+                                ? SystemMouseCursors.click
+                                : SystemMouseCursors.grab,
                         onHover: (e) {
+                          _pointerPos = e.localPosition;
                           final pos = e.localPosition;
                           _Marker? foundMarker;
                           Offset? foundPos;
@@ -369,6 +463,13 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTapUp: (d) {
+                            // A pan/zoom gesture just ended: the tap that
+                            // trails it must not clear the card or reset
+                            // the camera the user just moved.
+                            if (_panMoved) {
+                              _panMoved = false;
+                              return;
+                            }
                             // 1. Check direct hit on marker dots
                             for (final c in clusters.reversed) {
                               for (final item in c.items.reversed) {
@@ -392,7 +493,35 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                             setState(() => panelVps = null);
                             _resetToWorld(mapSize);
                           },
-                          child: CustomPaint(
+                          onScaleStart: (d) {
+                            _camCtrl.stop();
+                            _scaleStartCam = _camera;
+                            _scaleStartFocal = d.localFocalPoint;
+                            _panMoved = false;
+                            setState(() => _dragging = true);
+                          },
+                          onScaleUpdate: (d) {
+                            _panMoved = _panMoved ||
+                                (d.localFocalPoint - _scaleStartFocal).distance > 4 ||
+                                d.scale != 1.0;
+                            final fit = _Camera.fitWorld(mapSize).scale;
+                            final ns = (_scaleStartCam.scale * d.scale).clamp(fit, fit * 10).toDouble();
+                            final anchor = (_scaleStartFocal - _scaleStartCam.origin) / _scaleStartCam.scale;
+                            _setCameraInstant(
+                              _Camera(ns, d.localFocalPoint - anchor * ns).clamped(mapSize),
+                            );
+                          },
+                          onScaleEnd: (_) {
+                            if (_dragging) setState(() => _dragging = false);
+                          },
+                          child: Listener(
+                            onPointerSignal: (e) {
+                              if (e is PointerScrollEvent) {
+                                final focal = _pointerPos ?? Offset(mapSize.width / 2, mapSize.height / 2);
+                                _zoomAt(focal, e.scrollDelta.dy > 0 ? 1 / 1.12 : 1.12, mapSize);
+                              }
+                            },
+                            child: CustomPaint(
                             size: mapSize,
                             painter: _MapPainter(
                               geo: geo!,
@@ -404,9 +533,36 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                               hoveredPos: hoveredPos,
                               focusContinent: selectedContinent,
                             ),
+                            ),
                           ),
                         ),
                       ),
+                      if (!_railOpen)
+                        Positioned(
+                          left: 12,
+                          top: 12,
+                          child: GlassCard(
+                            padding: const EdgeInsets.all(3),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: Icon(Icons.chevron_right, size: 16, color: BeacleColors.text),
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () => setState(() => _railOpen = true),
+                                ),
+                                _CamControls(
+                                  vertical: true,
+                                  onZoomIn: () => _zoomButtons(1.35),
+                                  onZoomOut: () => _zoomButtons(1 / 1.35),
+                                  onFit: _fitCamera,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       if (panelVps != null)
                         Positioned(
                           right: 16,
@@ -423,35 +579,51 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                 ),
               ),
 
-              // Continent rail — painted above the map, opaque background.
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: sideW,
-                child: Material(
-                  color: BeacleColors.bg,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 14, 8, 14),
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      child: GlassCard(
-                        padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
-                        child: Column(
+              // Google-Maps-style floating bar: one glass panel on the
+              // left holding continents and zoom controls together, over
+              // a map that fills the whole window. Collapsed, it shrinks
+              // to a small vertical pill (chevron + zoom) at the same spot.
+              if (_railOpen)
+                Positioned(
+                  left: 12,
+                  top: 12,
+                  width: 176,
+                  child: GlassCard(
+                    padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
+                    child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
-                              child: Text(
-                                context.l.t('mapContinents'),
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  letterSpacing: 1.2,
-                                  color: BeacleColors.textDim,
-                                ),
+                            // The whole header row collapses the bar, not
+                            // just the small chevron button in its corner.
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(() => _railOpen = false),
+                              child: Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 2, 4, 10),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      context.l.t('mapContinents'),
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        letterSpacing: 1.2,
+                                        color: BeacleColors.textDim,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: Icon(Icons.chevron_left, size: 16, color: BeacleColors.textDim),
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () => setState(() => _railOpen = false),
+                                  ),
+                                ],
                               ),
+                            ),
                             ),
                             for (final c in _continents)
                               _ContinentRow(
@@ -471,22 +643,60 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
                               dim: selectedContinent != null,
                               onTap: () {
                                 context.read<AppState>().bumpActivity();
+                                _freeCam = false;
                                 setState(() => selectedContinent = null);
                                 _animateCamera(_Camera.fitWorld(mapSize));
                               },
                             ),
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              child: Divider(height: 1, color: BeacleColors.border),
+                            ),
+                            _CamControls(
+                              onZoomIn: () => _zoomButtons(1.35),
+                              onZoomOut: () => _zoomButtons(1 / 1.35),
+                              onFit: _fitCamera,
+                            ),
+                            const SizedBox(height: 4),
                           ],
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ),
             ],
           );
         },
       );
     });
+  }
+}
+
+/// Zoom/fit buttons for the free camera. Horizontal row inside the
+/// expanded left bar; vertical stack in the collapsed pill.
+class _CamControls extends StatelessWidget {
+  final VoidCallback onZoomIn;
+  final VoidCallback onZoomOut;
+  final VoidCallback onFit;
+  final bool vertical;
+  const _CamControls({required this.onZoomIn, required this.onZoomOut, required this.onFit, this.vertical = false});
+
+  Widget _btn(BuildContext context, IconData icon, VoidCallback onPressed) => IconButton(
+        icon: Icon(icon, size: 15, color: BeacleColors.text),
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+        padding: EdgeInsets.zero,
+        onPressed: onPressed,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final buttons = [
+      _btn(context, Icons.add, onZoomIn),
+      _btn(context, Icons.remove, onZoomOut),
+      _btn(context, Icons.fit_screen, onFit),
+    ];
+    return vertical
+        ? Column(mainAxisSize: MainAxisSize.min, children: buttons)
+        : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: buttons);
   }
 }
 
