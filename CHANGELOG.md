@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.12 — 2026-12-11
+
+### Fixed
+
+- **Agent update on IPv6-only servers (e.g. GCE free tier)** — agent
+  self-update downloaded straight from GitHub, but `github.com` has no
+  AAAA record, so on an IPv6-only host the connection hung until every
+  timeout upstream gave up (the panel reported a 20 s timeout while the
+  server silently stayed on the old version). The agent now fails fast
+  (short dial timeouts) and falls back to downloading the same release
+  asset streamed through the panel backend (`/download/agent?proxy=1`).
+  The backend proxy also gives update/rollback 4 minutes instead of the
+  default 30 seconds, and the panel waits 5 minutes.
+
 ## 2.2.11 — 2026-12-11
 
 ### Added
