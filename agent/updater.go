@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"beacle/shared"
@@ -112,50 +115,20 @@ func fetchGitHubAsset(goarch string) (stamp, downloadURL string, err error) {
 // 	return stamp, nil
 // }
 
-// Update downloads the binary from GitHub and restarts. Config is never
-// touched.
+// Update downloads the binary and restarts. Config is never touched.
+// Sources, in order: GitHub directly, then the panel backend proxying the
+// same GitHub asset (the only path that works on IPv6-only hosts —
+// github.com has no AAAA record, so their SYN to GitHub's IPv4 hangs).
 func (u *Updater) Update(tag string) (string, error) {
-	url := u.downloadURL(tag)
 	bin, err := u.binPath()
 	if err != nil {
 		return "", err
 	}
 
-	client := &http.Client{
-		Timeout: 3 * time.Minute,
-		// GitHub serves the asset from a redirect; without following it we
-		// would save the redirect body as the "binary".
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects")
-			}
-			return nil
-		},
-	}
-	resp, err := client.Get(url)
-	if err != nil {
-		return "", fmt.Errorf("download: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return "", fmt.Errorf("download failed: HTTP %d from %s", resp.StatusCode, url)
-	}
-	defer resp.Body.Close()
-
 	tmp := bin + ".new"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	n, usedURL, err := u.downloadBinary(tag, tmp)
 	if err != nil {
 		return "", err
-	}
-	n, err := io.Copy(f, resp.Body)
-	f.Close()
-	if err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	if n < 1024*1024 {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("download too small (%d bytes) — check GitHub asset", n)
 	}
 
 	if err := copyFile(bin, u.prevPath(bin)); err != nil {
@@ -167,20 +140,99 @@ func (u *Updater) Update(tag string) (string, error) {
 	u.restartSoon(bin)
 	return fmt.Sprintf("downloaded %s (%.1f MB) from %s, restarting",
 		shared.AgentGitHubAssetName(runtime.GOARCH),
-		float64(n)/(1024*1024), url), nil
+		float64(n)/(1024*1024), usedURL), nil
 }
 
-// downloadURL is where Update pulls the next binary from: GitHub, always.
+// proxyDownloadURL is the panel backend streaming the GitHub asset.
+func proxyDownloadURL(base, tag string) string {
+	src := strings.TrimRight(base, "/") + "/download/agent?proxy=1&arch=" + url.QueryEscape(runtime.GOARCH)
+	if tag != "" {
+		src += "&tag=" + url.QueryEscape(tag)
+	}
+	return src
+}
+
+func (u *Updater) downloadBinary(tag, tmp string) (int64, string, error) {
+	// Short dial/header timeouts matter as much as the overall one: on an
+	// IPv6-only host the direct attempt must fail in seconds so the panel
+	// fallback can engage, instead of hanging minutes in SYN-SENT. The
+	// 4-minute overall cap still covers slow-but-working links.
+	client := &http.Client{
+		Timeout: 4 * time.Minute,
+		Transport: &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 20 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		},
+		// GitHub serves the asset from a redirect; without following it we
+		// would save the redirect body as the "binary".
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			return nil
+		},
+	}
+
+	sources := []string{u.downloadURL(tag)}
+	if u.cfg != nil {
+		if u.cfg.BackendURL != "" {
+			sources = append(sources, proxyDownloadURL(u.cfg.BackendURL, tag))
+		}
+		if u.cfg.FallbackBackendURL != "" && u.cfg.FallbackBackendURL != u.cfg.BackendURL {
+			sources = append(sources, proxyDownloadURL(u.cfg.FallbackBackendURL, tag))
+		}
+	}
+
+	var errs []string
+	for _, src := range sources {
+		resp, err := client.Get(src)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", src, err))
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			errs = append(errs, fmt.Sprintf("%s: HTTP %d", src, resp.StatusCode))
+			continue
+		}
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			resp.Body.Close()
+			return 0, "", err
+		}
+		n, copyErr := io.Copy(f, resp.Body)
+		f.Close()
+		resp.Body.Close()
+		if copyErr != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", src, copyErr))
+			continue
+		}
+		if n < 1024*1024 {
+			errs = append(errs, fmt.Sprintf("%s: too small (%d bytes)", src, n))
+			continue
+		}
+		return n, src, nil
+	}
+	_ = os.Remove(tmp)
+	return 0, "", fmt.Errorf("download failed from all sources: %s", strings.Join(errs, "; "))
+}
+
+// downloadURL is the primary source for Update: GitHub directly.
 //
-// It used to go through the panel backend's /download/agent redirect, on the
-// reasoning that the release tag then lived in one place instead of being
-// frozen into every agent build. In practice that made every update depend on
-// the desktop being reachable over the tailnet at the moment the button was
-// pressed, and a panel that had moved, slept or changed address turned a
-// working GitHub release into an update that simply would not run. GitHub is
-// reachable from the VPS whether or not the laptop is, so it is the only
-// source now. A non-empty tag pins a specific release chosen in the Settings
-// version picker.
+// It used to go exclusively through the panel backend's /download/agent
+// redirect, on the reasoning that the release tag then lived in one place
+// instead of being frozen into every agent build. In practice that made
+// every update depend on the desktop being reachable over the tailnet at
+// the moment the button was pressed, and a panel that had moved, slept or
+// changed address turned a working GitHub release into an update that
+// simply would not run. So GitHub is tried first — reachable from most VPS
+// whether or not the laptop is. But an IPv6-only VPS can never reach
+// GitHub at all (github.com has no AAAA record), so downloadBinary falls
+// back to the backend proxy stream when the direct attempt fails.
+// A non-empty tag pins a specific release chosen in the Settings version
+// picker.
 func (u *Updater) downloadURL(tag string) string {
 	if tag != "" {
 		return shared.AgentGitHubBinaryURLTag(tag, runtime.GOARCH)

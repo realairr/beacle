@@ -15,6 +15,10 @@ import (
 
 // handleDownloadAgent redirects to the public GitHub agentbeta asset.
 // ?tag= pins a specific release for the version picker in Settings.
+// ?proxy=1 streams the asset through this backend instead of redirecting:
+// github.com has no AAAA record, so an IPv6-only VPS can never follow the
+// redirect (its SYN to GitHub's IPv4 just hangs). The agent's updater uses
+// proxy mode as a fallback when the direct download fails.
 func (s *Server) handleDownloadAgent(w http.ResponseWriter, r *http.Request) {
 	arch := r.URL.Query().Get("arch")
 	if arch == "" {
@@ -25,7 +29,37 @@ func (s *Server) handleDownloadAgent(w http.ResponseWriter, r *http.Request) {
 		url = shared.AgentGitHubBinaryURLTag(tag, arch)
 	}
 	w.Header().Set("X-Beacle-Agent-Source", url)
+	if r.URL.Query().Get("proxy") == "1" {
+		fetchAndStreamAsset(w, url)
+		return
+	}
 	http.Redirect(w, r, url, http.StatusFound)
+}
+
+// githubAssetClient fetches release assets server-side for proxy mode.
+// The overall timeout bounds a stalled upstream; streaming itself is
+// held open by the request context.
+var githubAssetClient = &http.Client{Timeout: 4 * time.Minute}
+
+func fetchAndStreamAsset(w http.ResponseWriter, url string) {
+	resp, err := githubAssetClient.Get(url)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "github asset fetch: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("github asset HTTP %d", resp.StatusCode))
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if resp.ContentLength > 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", resp.ContentLength))
+	}
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		log.Printf("proxy agent asset: %v", err)
+	}
 }
 
 // handleAgentVersion describes the agent build on GitHub's Latest release.

@@ -500,12 +500,12 @@ class ApiClient {
       ((await post(_a(vpsId, 'update'),
               body: tag == null ? const {} : {'tag': tag},
               // Agent pobiera binarke z GitHuba i sie restartuje - 20 s nie wystarcza.
-              timeout: const Duration(minutes: 3))) as Map)['result']
+              timeout: const Duration(minutes: 5))) as Map)['result']
           as String? ??
       '';
 
   Future<String> agentRollback(String vpsId) async =>
-      ((await post(_a(vpsId, 'rollback'), timeout: const Duration(minutes: 3))) as Map)['result'] as String? ?? '';
+      ((await post(_a(vpsId, 'rollback'), timeout: const Duration(minutes: 5))) as Map)['result'] as String? ?? '';
 
   Future<void> setPowerMode(String mode) =>
       post('/api/ui/power-mode', body: {'mode': mode});

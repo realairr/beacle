@@ -461,6 +461,12 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 		timeout = 3 * time.Minute
 	case strings.HasSuffix(path, "/exec"):
 		timeout = 45 * time.Second
+	case rest == "update" || rest == "rollback":
+		// The agent downloads a whole binary and restarts; on a slow or
+		// IPv6-only uplink that is minutes, not the 30 s default. The
+		// panel waits 5 minutes, so the backend surfaces its own
+		// readable error first.
+		timeout = 4 * time.Minute
 	case rest == "fs/delete":
 		timeout = 3 * time.Minute // recursive deletes of big trees
 	case strings.HasPrefix(rest, "fs/"):
