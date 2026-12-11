@@ -26,6 +26,14 @@ func (c *linuxCollector) SystemdUnits() ([]shared.SystemdUnit, error) {
 		sort.Slice(units, func(i, j int) bool { return units[i].Name < units[j].Name })
 		return units, nil
 	}
+	// No systemd at all (Alpine/OpenRC and friends have neither the bus nor
+	// the CLI): list OpenRC services instead of failing every tick.
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		if _, err := exec.LookPath("rc-service"); err == nil {
+			noteSystemdPath("openrc", "")
+			return openrcUnits()
+		}
+	}
 	// Falling back is invisible from the panel and costs everything the D-Bus
 	// path was written to save, so it gets recorded rather than shrugged off.
 	noteSystemdPath("systemctl", systemd.LastError())
@@ -128,6 +136,124 @@ func attachMainPIDs(units []shared.SystemdUnit) {
 	}
 }
 
+// --- OpenRC (Alpine and other non-systemd Linux) ------------------------------
+//
+// rc-status -a prints one line per service per runlevel, e.g.
+// "beacle-agent  [  started 00:02:42 (0) ]"; rc-update show lists the
+// enabled ones as "name | runlevel". Both are parsed defensively: an
+// unparseable line is skipped, never fatal — the panel shows what parsed.
+
+func parseRcStatus(out string) map[string]string {
+	status := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != "[" {
+			continue
+		}
+		name, word := f[0], f[2]
+		// The same service appears under several runlevels; a started
+		// sighting anywhere wins over stopped ones.
+		if prev, ok := status[name]; ok && prev == "started" {
+			continue
+		}
+		status[name] = word
+	}
+	return status
+}
+
+func parseRcUpdateShow(out string) map[string]bool {
+	enabled := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		name, _, ok := strings.Cut(line, "|")
+		if name = strings.TrimSpace(name); ok && name != "" {
+			enabled[name] = true
+		}
+	}
+	return enabled
+}
+
+func openrcDescription(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, 8192)
+	n, _ := f.Read(buf)
+	for _, line := range strings.Split(string(buf[:n]), "\n") {
+		line = strings.TrimSpace(line)
+		for _, q := range []string{"\"", "'"} {
+			if strings.HasPrefix(line, "description="+q) {
+				if v, _, ok := strings.Cut(line[len("description=")+1:], q); ok {
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// openrcCmd runs an OpenRC tool with the service-identity variables
+// stripped. supervise-daemon exports RC_SVCNAME=<this service> into the
+// daemon's environment, and rc-status then omits this very service from
+// its listing (verified on Alpine: the agent's own unit showed as
+// stopped because its line was missing entirely).
+func openrcCmd(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	env := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "RC_SVCNAME=") || strings.HasPrefix(kv, "SVCNAME=") || strings.HasPrefix(kv, "RC_SERVICE=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	return cmd
+}
+
+func openrcUnits() ([]shared.SystemdUnit, error) {
+	entries, err := os.ReadDir("/etc/init.d")
+	if err != nil {
+		return nil, err
+	}
+	enabled := map[string]bool{}
+	if out, err := openrcCmd("rc-update", "show").Output(); err == nil {
+		enabled = parseRcUpdateShow(string(out))
+	}
+	status := map[string]string{}
+	if out, err := openrcCmd("rc-status", "-a").Output(); err == nil {
+		status = parseRcStatus(string(out))
+	}
+	var units []shared.SystemdUnit
+	for _, e := range entries {
+		name := e.Name()
+		// functions.sh is sourced by scripts, not a service.
+		if e.IsDir() || strings.HasPrefix(name, ".") || name == "functions.sh" {
+			continue
+		}
+		u := shared.SystemdUnit{
+			Name:        name,
+			Description: openrcDescription(filepath.Join("/etc/init.d", name)),
+			LoadState:   "loaded",
+			Enabled:     "disabled",
+		}
+		if enabled[name] {
+			u.Enabled = "enabled"
+		}
+		switch status[name] {
+		case "started":
+			u.ActiveState, u.SubState = "active", "running"
+		case "crashed":
+			u.ActiveState, u.SubState = "failed", "crashed"
+		default:
+			u.ActiveState, u.SubState = "inactive", "dead"
+		}
+		units = append(units, u)
+	}
+	sort.Slice(units, func(i, j int) bool { return units[i].Name < units[j].Name })
+	return units, nil
+}
+
 func (c *linuxCollector) SystemdAction(unit, action string) (string, error) {
 	switch action {
 	case "start", "stop", "restart":
@@ -136,6 +262,43 @@ func (c *linuxCollector) SystemdAction(unit, action string) (string, error) {
 	}
 	if state, ok := systemd.Action(unit, action); ok {
 		return state, nil
+	}
+	// OpenRC hosts: no systemctl to fall through to — drive rc-service.
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		if _, err := exec.LookPath("rc-service"); err == nil {
+			svc := strings.TrimSuffix(unit, ".service")
+			// Acting on our own service from inside it: a blocking
+			// rc-service restart kills this process group before its
+			// start phase (verified live — agent stayed down). Restart
+			// by exiting and letting supervise-daemon respawn us;
+			// stop via a detached rc-service that outlives us.
+			if svc == "beacle-agent" || os.Getenv("RC_SVCNAME") == svc {
+				switch action {
+				case "restart":
+					go func() {
+						time.Sleep(300 * time.Millisecond)
+						os.Exit(0)
+					}()
+					return "restarting", nil
+				case "stop":
+					go func() {
+						time.Sleep(300 * time.Millisecond)
+						_ = startDetached("rc-service", svc, "stop")
+						time.Sleep(200 * time.Millisecond)
+						os.Exit(0)
+					}()
+					return "stopping", nil
+				}
+			}
+			out, err := openrcCmd("rc-service", svc, action).CombinedOutput()
+			if err != nil {
+				return string(out), fmt.Errorf("rc-service %s %s: %s", svc, action, strings.TrimSpace(string(out)))
+			}
+			if action == "stop" {
+				return "stopped", nil
+			}
+			return "started", nil
+		}
 	}
 	out, err := exec.Command("systemctl", action, unit).CombinedOutput()
 	if err != nil {

@@ -220,7 +220,7 @@ func (u *Updater) restartSoon(bin string) {
 			// OpenRC (Alpine has no systemctl): rc-service restart stops
 			// this process and starts the binary just swapped in. Exit
 			// promptly so its stop phase is not waiting on a zombie.
-			if err := exec.Command("rc-service", "beacle-agent", "restart").Start(); err == nil {
+			if err := startDetached("rc-service", "beacle-agent", "restart"); err == nil {
 				time.Sleep(200 * time.Millisecond)
 				os.Exit(0)
 			}

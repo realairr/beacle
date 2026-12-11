@@ -60,21 +60,48 @@ INSTALL_DIR=/opt/beacle-agent
 CONFIG="$INSTALL_DIR/config.json"
 BIN="$INSTALL_DIR/beacle-agent"
 
-# Init system: systemd hosts keep the unit at the bottom; Alpine/OpenRC
-# hosts have no systemd at all (no /etc/systemd, no systemctl) and get an
-# OpenRC service instead. The agent binary itself is static, so it runs
-# on musl unchanged — only service registration differs.
-INIT=systemd
-if ! command -v systemctl >/dev/null 2>&1 && command -v rc-service >/dev/null 2>&1; then
+# Init system. Many Linuxes have no systemd at all (Alpine/OpenRC,
+# Artix, Void/runit, containers, minimal images) — the agent binary is
+# static and runs anywhere, only service registration differs:
+#   systemd  unit in /etc/systemd/system (only when systemd is PID 1)
+#   openrc   /etc/init.d/beacle-agent, supervise-daemon respawns it
+#   runit    /etc/sv/beacle-agent linked into the runsvdir service dir
+#   none     detached start, no auto-restart, does not survive reboot
+# BEACLE_INIT=systemd|openrc|runit|none forces the choice (support/debug).
+INIT=none
+if [ -n "${BEACLE_INIT:-}" ]; then
+  INIT="$BEACLE_INIT"
+elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  INIT=systemd
+elif command -v rc-service >/dev/null 2>&1; then
   INIT=openrc
+elif command -v runsvdir >/dev/null 2>&1 || command -v sv >/dev/null 2>&1; then
+  INIT=runit
 fi
+PIDFILE="$INSTALL_DIR/agent.pid"
+start_detached() {
+  if command -v setsid >/dev/null 2>&1; then
+    GOMEMLIMIT=32MiB GOGC=50 setsid "$BIN" -config "$CONFIG" >>/var/log/beacle-agent.log 2>&1 </dev/null &
+  else
+    GOMEMLIMIT=32MiB GOGC=50 nohup "$BIN" -config "$CONFIG" >>/var/log/beacle-agent.log 2>&1 </dev/null &
+  fi
+  echo $! > "$PIDFILE"
+}
 svc_stop() {
-  if [ "$INIT" = openrc ]; then rc-service beacle-agent stop 2>/dev/null || true;
-  else systemctl stop beacle-agent 2>/dev/null || true; fi
+  case "$INIT" in
+    openrc) rc-service beacle-agent stop 2>/dev/null || true ;;
+    runit) sv stop beacle-agent 2>/dev/null || true ;;
+    systemd) systemctl stop beacle-agent 2>/dev/null || true ;;
+    *) [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null || true ;;
+  esac
 }
 svc_start() {
-  if [ "$INIT" = openrc ]; then rc-service beacle-agent start 2>/dev/null || true;
-  else systemctl start beacle-agent 2>/dev/null || true; fi
+  case "$INIT" in
+    openrc) rc-service beacle-agent start 2>/dev/null || true ;;
+    runit) sv start beacle-agent 2>/dev/null || true ;;
+    systemd) systemctl start beacle-agent 2>/dev/null || true ;;
+    *) start_detached ;;
+  esac
 }
 
 if [ "$MODE" = tailscale ] && [ -z "$BACKEND_URL" ]; then
@@ -200,6 +227,31 @@ EOF
   chmod +x /etc/init.d/beacle-agent
   rc-update add beacle-agent default
   rc-service beacle-agent restart
+elif [ "$INIT" = runit ]; then
+  mkdir -p /etc/sv/beacle-agent/log
+  cat > /etc/sv/beacle-agent/run <<'EOF'
+#!/bin/sh
+exec env GOMEMLIMIT=32MiB GOGC=50 /opt/beacle-agent/beacle-agent -config /opt/beacle-agent/config.json
+EOF
+  cat > /etc/sv/beacle-agent/log/run <<'EOF'
+#!/bin/sh
+exec svlogd -tt /var/log/beacle-agent
+EOF
+  chmod +x /etc/sv/beacle-agent/run /etc/sv/beacle-agent/log/run
+  linked=""
+  for d in /run/runsvdir/default /var/service /etc/service /run/runsvdir/runsvdir.default; do
+    if [ -d "$d" ]; then ln -sfn /etc/sv/beacle-agent "$d/beacle-agent"; linked="$d"; break; fi
+  done
+  if [ -n "$linked" ]; then
+    sv restart beacle-agent 2>/dev/null || sv start beacle-agent 2>/dev/null || true
+  else
+    echo "[beacle] runit found but no service dir (/run/runsvdir/default, /var/service, /etc/service) — starting detached" >&2
+    start_detached
+  fi
+elif [ "$INIT" = none ]; then
+  echo "[beacle] no systemd/OpenRC/runit detected — starting detached: no auto-restart, does not survive reboot" >&2
+  echo "[beacle] for a supervised agent install systemd, OpenRC or runit, then re-run this installer" >&2
+  start_detached
 else
 cat > /etc/systemd/system/beacle-agent.service <<EOF
 [Unit]
