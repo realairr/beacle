@@ -190,24 +190,30 @@ class _Camera {
   }
 
   /// Floors the scale at the fit-world scale (the fitted view is the
-  /// maximum zoom-out) and keeps the world covering the middle half of
-  /// the viewport on each axis: panning can slide the map, but never
-  /// push it mostly off-screen into empty space. At fit scale that pins
-  /// the fitted framing — no zooming or dragging past it.
+  /// maximum zoom-out) and keeps the viewport centre on the world, so a
+  /// wild drag cannot fling the map into the void with no way back. At
+  /// fit scale the pan range collapses to a single point — the camera is
+  /// pinned to the fitted framing — and it opens up as you zoom in,
+  /// reaching the full centre-in-world range at 1.25x fit.
+  ///
+  /// The range has to open faster than the zoom anchor moves: zooming at
+  /// a focal point right/below the fit origin shifts the origin by up to
+  /// |focal - fitOrigin| * (r - 1) per step, so a slack growing slower
+  /// than that (the old fitOrigin ± 0.5 * viewport * (r - 1) clamp)
+  /// clipped every wheel tick and walked the point under the cursor
+  /// sideways — scrolling over the right half of the map slid it instead
+  /// of zooming. Interpolating the bounds from fitOrigin to the
+  /// centre-in-world range with t = 4 * (r - 1) always leaves room for
+  /// the anchor, so wheel/pinch zoom keeps the cursor point put.
   _Camera clamped(Size viewport) {
     final fit = fitWorld(viewport);
     final s = math.max(scale, fit.scale);
+    final t = ((s / fit.scale - 1) * 4).clamp(0.0, 1.0).toDouble();
     final w = WorldGeometry.worldW * s;
     final h = WorldGeometry.worldH * s;
-    // Pan slack grows with zoom beyond fit: at fit scale the camera is
-    // pinned to the fitted framing (no dragging the world half
-    // off-screen, no empty void where zooming out left it), and the
-    // further in you zoom, the freer the pan — bounded always by the
-    // overlap rule (world covers the middle half of each axis).
     double axis(double v, double disp, double vp, double fitOrigin) {
-      final slack = vp * 0.5 * (s / fit.scale - 1).clamp(0.0, 1.5);
-      final lo = math.max(vp * 0.75 - disp, fitOrigin - slack);
-      final hi = math.min(vp * 0.25, fitOrigin + slack);
+      final lo = fitOrigin + (vp / 2 - disp - fitOrigin) * t;
+      final hi = fitOrigin + (vp / 2 - fitOrigin) * t;
       return v.clamp(math.min(lo, hi), math.max(lo, hi)).toDouble();
     }
 
@@ -569,6 +575,11 @@ class _MapScreenState extends State<MapScreen>
                           child: Listener(
                             onPointerSignal: (e) {
                               if (e is PointerScrollEvent) {
+                                // Horizontal-only wheel/touchpad ticks
+                                // (dy == 0) carry no zoom intent; without
+                                // this guard they read as zoom-in at a
+                                // stale focal point.
+                                if (e.scrollDelta.dy == 0) return;
                                 final focal = _pointerPos ??
                                     Offset(
                                         mapSize.width / 2, mapSize.height / 2);

@@ -20,6 +20,15 @@
 - **Map clusters** — the grouping distance and cluster rings are smaller,
   so nearby servers are less likely to be roped into one large circle at
   world view. The marker dots themselves are unchanged.
+- **Map wheel zoom drifting sideways** — scrolling over the right or
+  bottom half of the map slid the world sideways instead of zooming
+  toward the cursor: the pan clamp changed in 2.2.13 grew more slowly
+  than the zoom anchor moves, clipping every wheel tick. The clamp now
+  opens toward a centre-in-world range as you zoom in (still pinned to
+  the fitted view at maximum zoom-out), so the point under the cursor
+  stays put. Horizontal-only wheel ticks (no vertical component) no
+  longer read as zoom-in. Republished under 2.2.13; panels already on
+  2.2.13 are offered this as a rebuild.
 
 ## 2.2.12 — 2026-12-11
 
