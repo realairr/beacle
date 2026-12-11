@@ -1,6 +1,23 @@
 # Changelog
 
-## 2.2.11 (unreleased)
+## 2.2.11 — 2026-12-11
+
+### Added
+
+- **Non-systemd Linux agents** — the installer now detects the init
+  system and registers the agent accordingly: systemd (only when it is
+  PID 1), OpenRC (Alpine — verified live), runit, or a detached start
+  on hosts with no supervisor at all. After an update the agent
+  restarts via `rc-service` or re-exec where `systemctl` does not
+  exist. On OpenRC hosts the Services tab lists OpenRC services and
+  can start/stop/restart them.
+
+- **World map camera** — the map fills the window with its own
+  pan/zoom (scroll wheel, drag, pinch). Continents and the zoom
+  buttons now live in one floating bar on the left that collapses to
+  a small pill. Zooming out stops at the fitted world view — it never
+  goes past the whole-world framing. Clicking empty map no longer
+  resets the camera; the fit button does.
 
 ### Fixed
 
@@ -20,8 +37,9 @@
 
 - **Website** — the landing page and demo are served at
   [beacle.realairr.cc](https://beacle.realairr.cc/) (oracle2, Caddy + Let's
-  Encrypt). GitHub Pages redirects to that domain. Deployment notes in
-  `deploy/sites-oracle2/`.
+  Encrypt, Full (strict) through Cloudflare). GitHub Pages redirects to
+  that domain. Deployment notes in `deploy/sites-oracle2/`. The landing
+  page carries a beta/under-construction bar.
 
 ## 2.2.10 — 2026-12-09
 

@@ -128,7 +128,7 @@ class _CatalogApi extends ApiClient {
   }
 
   @override
-  Future<dynamic> post(String path, {Object? body}) async {
+  Future<dynamic> post(String path, {Object? body, Duration? timeout}) async {
     expect(path, '/api/plugins/inspect');
     inspected = body;
     return {
