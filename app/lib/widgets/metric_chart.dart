@@ -116,25 +116,43 @@ class _MetricChartState extends State<MetricChart> {
   void _pan(double dx, double width) {
     if (widget.onWindowChanged == null || width <= 0) return;
     // Dragging right moves the window back in time, the way a filmstrip does.
-    final shift = Duration(
-        microseconds: -(dx / width * _span.inMicroseconds).round());
+    final shift =
+        Duration(microseconds: -(dx / width * _span.inMicroseconds).round());
     _moveWindow(widget.from.add(shift), widget.to.add(shift));
   }
 
-  void _zoom(double delta) {
-    if (widget.onWindowChanged == null) return;
-    final factor = delta > 0 ? 1.25 : 0.8;
-    final centre = widget.from.add(_span ~/ 2);
-    var half = Duration(microseconds: (_span.inMicroseconds * factor / 2).round());
+  /// Zoom anchored at [focalX]: the moment under the cursor stays under
+  /// the cursor, the way Google Analytics zooms. It used to zoom around
+  /// the window centre, so Ctrl+scrolling over the right side of the
+  /// chart zoomed somewhere else entirely.
+  ///
+  /// The step scales with the wheel delta (exp), not a fixed x0.8 per
+  /// event: a mouse notch (dy ~120) still lands near the old 0.8, but a
+  /// trackpad's stream of dy ~10 ticks now creeps instead of instantly
+  /// collapsing the window to its minimum span.
+  void _zoom(double delta, double focalX, double width) {
+    if (widget.onWindowChanged == null || width <= 0) return;
+    const plotLeft = _ChartPainter._leftPad;
+    final plotWidth = width - plotLeft;
+    if (plotWidth <= 0) return;
+    final frac = ((focalX - plotLeft) / plotWidth).clamp(0.0, 1.0);
+    final spanUs = _span.inMicroseconds;
+    if (spanUs <= 0) return;
+
+    final anchorUs = widget.from.microsecondsSinceEpoch + spanUs * frac;
+    var newSpanUs = spanUs * math.exp(delta * 0.002);
 
     // Below a few minutes there is nothing left to see — samples are a minute
     // apart — and past the retention window there is nothing left to load.
-    const minHalf = Duration(minutes: 5);
-    const maxHalf = Duration(days: 7);
-    if (half < minHalf) half = minHalf;
-    if (half > maxHalf) half = maxHalf;
+    final minSpanUs = const Duration(minutes: 10).inMicroseconds;
+    final maxSpanUs = const Duration(days: 14).inMicroseconds;
+    newSpanUs = newSpanUs.clamp(minSpanUs, maxSpanUs).toDouble();
 
-    _moveWindow(centre.subtract(half), centre.add(half));
+    final newFromUs = anchorUs - newSpanUs * frac;
+    final from = DateTime.fromMicrosecondsSinceEpoch(newFromUs.round(),
+        isUtc: widget.from.isUtc);
+    final to = from.add(Duration(microseconds: newSpanUs.round()));
+    _moveWindow(from, to);
   }
 
   /// The marker under a position, if any. Hit testing is done in pixels
@@ -215,7 +233,8 @@ class _MetricChartState extends State<MetricChart> {
                     Container(width: 14, height: 2, color: s.color),
                     const SizedBox(width: 5),
                     Text(s.label,
-                        style: TextStyle(fontSize: 10, color: BeacleColors.textDim)),
+                        style: TextStyle(
+                            fontSize: 10, color: BeacleColors.textDim)),
                     const SizedBox(width: 12),
                   ],
                 ],
@@ -238,7 +257,11 @@ class _MetricChartState extends State<MetricChart> {
                 // Registering with the resolver is what actually claims the
                 // event: the scrollable would otherwise still act on it.
                 GestureBinding.instance.pointerSignalResolver.register(e, (ev) {
-                  _zoom((ev as PointerScrollEvent).scrollDelta.dy);
+                  final scroll = ev as PointerScrollEvent;
+                  // The event's own position is the freshest focal point;
+                  // _hover lags one mouse-move behind it.
+                  _zoom(scroll.scrollDelta.dy, scroll.localPosition.dx,
+                      box.maxWidth);
                 });
               },
               child: GestureDetector(
@@ -306,7 +329,8 @@ class _ChartPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final plot = Rect.fromLTRB(_leftPad, _topPad, size.width, size.height - _bottomPad);
+    final plot =
+        Rect.fromLTRB(_leftPad, _topPad, size.width, size.height - _bottomPad);
     if (plot.width <= 0 || plot.height <= 0) return;
 
     final spanUs = to.difference(from).inMicroseconds;
@@ -315,13 +339,20 @@ class _ChartPainter extends CustomPainter {
     double xFor(DateTime t) =>
         plot.left + t.difference(from).inMicroseconds / spanUs * plot.width;
 
+    // Paint only the samples inside the window. The parent fetches a padded
+    // span (and the record can hold a fortnight at a minute a sample), so
+    // walking the whole list on every hover frame / zoom tick was the
+    // chart's weight: three charts repainting thousands of points plus
+    // their axis labels whenever the mouse moved.
+    final (visStart, visEnd) = _visibleRange();
+
     // Upper bound: fixed for percentages, otherwise the tallest value in view
     // with headroom so the peak is not clipped to the frame.
     var top = maxY ?? 0;
     if (maxY == null) {
-      for (final s in samples) {
+      for (var i = visStart; i < visEnd; i++) {
         for (final ser in series) {
-          final v = ser.value(s);
+          final v = ser.value(samples[i]);
           if (v != null && v > top) top = v;
         }
       }
@@ -331,15 +362,65 @@ class _ChartPainter extends CustomPainter {
     double yFor(double v) => plot.bottom - (v / top).clamp(0, 1) * plot.height;
 
     _paintGrid(canvas, plot, top);
-    _paintOutages(canvas, plot, xFor);
+    _paintOutages(canvas, plot, xFor, visStart, visEnd);
 
     for (final ser in series) {
-      _paintSeries(canvas, plot, ser, xFor, yFor);
+      _paintSeries(canvas, plot, ser, xFor, yFor, visStart, visEnd);
     }
 
     _paintTimeAxis(canvas, plot, xFor);
     _paintSpikes(canvas, plot, xFor);
-    if (hover != null) _paintHover(canvas, plot, size, xFor, yFor);
+    if (hover != null) {
+      _paintHover(canvas, plot, size, xFor, yFor, visStart, visEnd);
+    }
+  }
+
+  /// [start, end) indexes of samples with from <= at <= to (samples are in
+  /// time order), by binary search.
+  (int, int) _visibleRange() {
+    var lo = 0;
+    var hi = samples.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (samples[mid].at.isBefore(from)) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final start = lo;
+    hi = samples.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (!samples[mid].at.isAfter(to)) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return (start, lo);
+  }
+
+  /// Axis/grid labels repeat every frame (hover repaints the whole chart),
+  /// and laying out the same string over and over was a visible share of
+  /// the cost. TextPainters are stateless once laid out, so cache by
+  /// text+style; the palette colour is part of the key, so a theme switch
+  /// cannot serve a stale-coloured label.
+  static final Map<String, TextPainter> _labelCache = {};
+
+  TextPainter _label(String text, TextStyle style) {
+    final key =
+        '${style.fontSize}/${style.color?.toARGB32()}/${style.fontWeight}/$text';
+    var tp = _labelCache[key];
+    if (tp == null) {
+      if (_labelCache.length > 512) _labelCache.clear();
+      tp = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      _labelCache[key] = tp;
+    }
+    return tp;
   }
 
   void _paintGrid(Canvas canvas, Rect plot, double top) {
@@ -354,13 +435,8 @@ class _ChartPainter extends CustomPainter {
       canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), line);
 
       final label = series.first.format(top * frac);
-      final tp = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(fontSize: 9, color: BeacleColors.textDim),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+      final tp =
+          _label(label, TextStyle(fontSize: 9, color: BeacleColors.textDim));
       tp.paint(canvas, Offset(plot.left - tp.width - 6, y - tp.height / 2));
     }
   }
@@ -373,9 +449,11 @@ class _ChartPainter extends CustomPainter {
   /// alarming red, which made every ordinary night look like an incident. A
   /// stretch the panel was away for is drawn in grey instead: it says nothing
   /// about the server, and claiming otherwise is worse than saying nothing.
-  void _paintOutages(Canvas canvas, Rect plot, double Function(DateTime) xFor) {
+  void _paintOutages(Canvas canvas, Rect plot, double Function(DateTime) xFor,
+      int visStart, int visEnd) {
     final outage = Paint()..color = BeacleColors.err.withValues(alpha: 0.07);
-    final unknown = Paint()..color = BeacleColors.textDim.withValues(alpha: 0.10);
+    final unknown = Paint()
+      ..color = BeacleColors.textDim.withValues(alpha: 0.10);
 
     void shade(DateTime a, DateTime b, Paint p) {
       final x1 = xFor(a).clamp(plot.left, plot.right);
@@ -391,7 +469,9 @@ class _ChartPainter extends CustomPainter {
     }
 
     if (samples.length < 2) return;
-    for (var i = 1; i < samples.length; i++) {
+    // First pair to consider is the one straddling the window's left edge;
+    // shade() clamps it to the plot.
+    for (var i = visStart < 1 ? 1 : visStart; i < visEnd; i++) {
       final a = samples[i - 1].at, b = samples[i].at;
       if (b.difference(a) <= _gapAfter) continue;
       if (_coveredByPanelDowntime(a, b)) continue;
@@ -415,7 +495,8 @@ class _ChartPainter extends CustomPainter {
       final x = xFor(sp.at);
       if (x < plot.left || x > plot.right) continue;
       canvas.drawLine(Offset(x, plot.top), Offset(x, plot.top + 7), tick);
-      canvas.drawCircle(Offset(x, plot.top + 10), 2.5, Paint()..color = BeacleColors.warn);
+      canvas.drawCircle(
+          Offset(x, plot.top + 10), 2.5, Paint()..color = BeacleColors.warn);
     }
   }
 
@@ -438,6 +519,8 @@ class _ChartPainter extends CustomPainter {
     ChartSeries ser,
     double Function(DateTime) xFor,
     double Function(double) yFor,
+    int visStart,
+    int visEnd,
   ) {
     final stroke = Paint()
       ..color = ser.color
@@ -458,7 +541,11 @@ class _ChartPainter extends CustomPainter {
 
     canvas.save();
     canvas.clipRect(plot);
-    for (final s in samples) {
+    // One sample before the window so a line entering from the left is
+    // drawn from off-screen instead of starting at the edge.
+    final drawStart = visStart > 0 ? visStart - 1 : visStart;
+    for (var i = drawStart; i < visEnd; i++) {
+      final s = samples[i];
       final v = ser.value(s);
       if (v == null) {
         flush();
@@ -466,7 +553,8 @@ class _ChartPainter extends CustomPainter {
         continue;
       }
       final p = Offset(xFor(s.at), yFor(v));
-      if (path == null || (prevAt != null && s.at.difference(prevAt).abs() > _gapAfter)) {
+      if (path == null ||
+          (prevAt != null && s.at.difference(prevAt).abs() > _gapAfter)) {
         flush();
         path = Path()..moveTo(p.dx, p.dy);
       } else {
@@ -478,7 +566,8 @@ class _ChartPainter extends CustomPainter {
     canvas.restore();
   }
 
-  void _paintTimeAxis(Canvas canvas, Rect plot, double Function(DateTime) xFor) {
+  void _paintTimeAxis(
+      Canvas canvas, Rect plot, double Function(DateTime) xFor) {
     final span = to.difference(from);
     // Label density follows the window: a day wants hours, a week wants days.
     final step = switch (span.inMinutes) {
@@ -490,7 +579,8 @@ class _ChartPainter extends CustomPainter {
     };
 
     var t = DateTime.fromMillisecondsSinceEpoch(
-        (from.millisecondsSinceEpoch ~/ step.inMilliseconds) * step.inMilliseconds);
+        (from.millisecondsSinceEpoch ~/ step.inMilliseconds) *
+            step.inMilliseconds);
     if (t.isBefore(from)) t = t.add(step);
 
     final showDate = span.inHours >= 24;
@@ -501,13 +591,8 @@ class _ChartPainter extends CustomPainter {
         final label = showDate
             ? '${local.day}/${local.month} ${local.hour.toString().padLeft(2, '0')}h'
             : '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-        final tp = TextPainter(
-          text: TextSpan(
-            text: label,
-            style: TextStyle(fontSize: 9, color: BeacleColors.textDim),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout();
+        final tp =
+            _label(label, TextStyle(fontSize: 9, color: BeacleColors.textDim));
         // Keep the last label inside the frame instead of letting it overhang.
         final dx = math.min(x - tp.width / 2, plot.right - tp.width);
         tp.paint(canvas, Offset(math.max(dx, plot.left), plot.bottom + 5));
@@ -524,18 +609,36 @@ class _ChartPainter extends CustomPainter {
     Size size,
     double Function(DateTime) xFor,
     double Function(double) yFor,
+    int visStart,
+    int visEnd,
   ) {
     if (samples.isEmpty) return;
     final hx = hover!.dx;
     if (hx < plot.left || hx > plot.right) return;
 
+    // Nearest sample by binary search on time (samples are in time order);
+    // the two candidates straddle the hovered moment.
+    final spanUs = to.difference(from).inMicroseconds;
+    final targetUs = from.microsecondsSinceEpoch +
+        ((hx - plot.left) / plot.width * spanUs).round();
+    var lo = visStart;
+    var hi = visEnd;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (samples[mid].at.microsecondsSinceEpoch < targetUs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
     MetricSample? nearest;
     var bestDist = double.infinity;
-    for (final s in samples) {
-      final d = (xFor(s.at) - hx).abs();
+    for (final i in [lo - 1, lo]) {
+      if (i < visStart || i >= visEnd) continue;
+      final d = (xFor(samples[i].at) - hx).abs();
       if (d < bestDist) {
         bestDist = d;
-        nearest = s;
+        nearest = samples[i];
       }
     }
     if (nearest == null || bestDist > 40) return;
@@ -577,7 +680,9 @@ class _ChartPainter extends CustomPainter {
       spans.add(TextSpan(
         text: '\n${ser.format(v)}  ',
         style: TextStyle(
-            fontSize: 11, color: BeacleColors.text, fontWeight: FontWeight.w600),
+            fontSize: 11,
+            color: BeacleColors.text,
+            fontWeight: FontWeight.w600),
       ));
       spans.add(TextSpan(
         text: ser.label,
@@ -592,7 +697,8 @@ class _ChartPainter extends CustomPainter {
 
     const pad = 7.0;
     var left = x + 12;
-    if (left + tp.width + pad * 2 > size.width) left = x - tp.width - pad * 2 - 12;
+    if (left + tp.width + pad * 2 > size.width)
+      left = x - tp.width - pad * 2 - 12;
     final rect = Rect.fromLTWH(
         left, plot.top + 4, tp.width + pad * 2, tp.height + pad * 2);
 
