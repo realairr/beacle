@@ -72,6 +72,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # flutter-action needs `unzip` on Windows; recent runner images dropped it.
+      - name: Install unzip (Windows)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
