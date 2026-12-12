@@ -370,11 +370,37 @@ class _MapScreenState extends State<MapScreen>
     _animateCamera(_Camera.fitWorld(size));
   }
 
+  /// Whether a hand-moved camera still frames [def] well enough for its
+  /// rail row to stay lit: at least as deep as the fit framing and with
+  /// the viewport centre still over the continent. Zooming out past the
+  /// fit or panning the centre off the continent hands the camera to the
+  /// user, so the stale rail click has to go instead of lighting a
+  /// continent the map no longer shows. Zooming or panning inside the
+  /// continent keeps the row lit.
+  bool _cameraStillFrames(_ContinentDef def, _Camera cam, Size viewport) {
+    if (cam.scale < _Camera.fitRect(viewport, def.worldRect).scale) {
+      return false;
+    }
+    final centre =
+        (Offset(viewport.width / 2, viewport.height / 2) - cam.origin) /
+            cam.scale;
+    return def.worldRect.contains(centre);
+  }
+
   /// Instant (unanimated) camera set for wheel/pinch/drag. [anchorWorld] is
-  /// the world point that must stay under [focal] at the new scale.
-  void _setCameraInstant(_Camera cam) {
+  /// the world point that must stay under [focal] at the new scale. A
+  /// manual move that leaves the selected continent's framing clears the
+  /// rail selection (the camera itself stays where the user put it).
+  void _setCameraInstant(_Camera cam, {Size? viewport}) {
     setState(() {
       _freeCam = true;
+      if (viewport != null && selectedContinent != null) {
+        final def =
+            _continents.firstWhere((c) => c.name == selectedContinent);
+        if (!_cameraStillFrames(def, cam, viewport)) {
+          selectedContinent = null;
+        }
+      }
       _camFrom = cam;
       _camTo = cam;
       _camCtrl.value = 1;
@@ -387,7 +413,8 @@ class _MapScreenState extends State<MapScreen>
     final fit = _Camera.fitWorld(viewport).scale;
     final ns = (cur.scale * factor).clamp(fit, fit * 10).toDouble();
     final anchor = (focal - cur.origin) / cur.scale;
-    _setCameraInstant(_Camera(ns, focal - anchor * ns).clamped(viewport));
+    _setCameraInstant(_Camera(ns, focal - anchor * ns).clamped(viewport),
+        viewport: viewport);
   }
 
   void _zoomButtons(double factor) {
@@ -461,9 +488,17 @@ class _MapScreenState extends State<MapScreen>
                       .overlaps(viewport))
               .toList();
 
+          // The World row lights for the fitted-world framing itself
+          // (clicked, or reached by zooming all the way out), not while
+          // the camera sits in a hand-moved custom framing.
+          final fit = _Camera.fitWorld(mapSize);
+          final worldFramed =
+              (cam.scale - fit.scale).abs() <= fit.scale * 0.001 &&
+                  (cam.origin - fit.origin).distance <= 1;
           return Row(
             children: [
-              _buildRail(counts, all.length, mapSize),
+              _buildRail(counts, all.length, mapSize,
+                  worldFramed: worldFramed),
               Expanded(
                 child: ClipRect(
                   child: Stack(
@@ -567,6 +602,7 @@ class _MapScreenState extends State<MapScreen>
                             _setCameraInstant(
                               _Camera(ns, d.localFocalPoint - anchor * ns)
                                   .clamped(mapSize),
+                              viewport: mapSize,
                             );
                           },
                           onScaleEnd: (_) {
@@ -633,7 +669,8 @@ class _MapScreenState extends State<MapScreen>
   /// controls pinned to the bottom. Collapsed it narrows to a strip with
   /// just the expand chevron and vertical zoom buttons. No floating card
   /// and no decorative header — the rows are the content.
-  Widget _buildRail(Map<String, int> counts, int total, Size mapSize) {
+  Widget _buildRail(Map<String, int> counts, int total, Size mapSize,
+      {bool worldFramed = false}) {
     final decoration = BoxDecoration(
       color: BeacleColors.surface,
       border: Border(right: BorderSide(color: BeacleColors.border)),
@@ -696,7 +733,8 @@ class _MapScreenState extends State<MapScreen>
           _ContinentRow(
             name: 'World',
             count: total,
-            selected: selectedContinent == null,
+            selected:
+                selectedContinent == null && (!_freeCam || worldFramed),
             dim: selectedContinent != null,
             onTap: () {
               context.read<AppState>().bumpActivity();

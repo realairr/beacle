@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import 'package:beacle/models/models.dart';
 import 'package:beacle/screens/map/map_screen.dart';
+import 'package:beacle/theme.dart';
 import 'package:beacle/screens/map/world_geometry.dart';
 import 'package:beacle/state/app_state.dart';
 
@@ -96,6 +97,13 @@ void main() {
     await tester.pump();
   }
 
+  bool railLit(WidgetTester tester, String label) {
+    final container = tester.widget<AnimatedContainer>(
+        find.widgetWithText(AnimatedContainer, label));
+    final decoration = container.decoration as BoxDecoration?;
+    return decoration?.color == BeacleColors.glassHi;
+  }
+
   testWidgets('wheel zoom keeps the point under the cursor put',
       (tester) async {
     final state = await pumpMap(tester);
@@ -141,6 +149,57 @@ void main() {
         reason: 'dx-only scroll ticks must not zoom the camera away');
 
     await mouse.removePointer();
+    await tester.pumpWidget(const SizedBox());
+    state.dispose();
+  });
+
+  testWidgets('manual zoom-out/pan clears the selected continent rail row',
+      (tester) async {
+    final state = await pumpMap(tester);
+
+    // Fitted world at start: World lit, no continent.
+    expect(railLit(tester, 'World'), isTrue);
+    expect(railLit(tester, 'Europe'), isFalse);
+
+    // Selecting Europe flies the camera there and lights the row.
+    await tester.tap(find.text('Europe'));
+    await tester.pumpAndSettle();
+    expect(railLit(tester, 'Europe'), isTrue);
+    expect(railLit(tester, 'World'), isFalse);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    final europeCentre =
+        Offset(railW + mapSize.width / 2, mapSize.height / 2);
+    await mouse.addPointer(location: europeCentre);
+    await hover(tester, mouse, europeCentre);
+
+    // Zooming in inside the continent keeps the row lit.
+    await wheel(tester, europeCentre, const Offset(0, -120), times: 3);
+    expect(railLit(tester, 'Europe'), isTrue,
+        reason: 'zooming in inside Europe must keep its rail row lit');
+
+    // Zooming out past the fit framing clears it; reaching the world
+    // floor lights World instead.
+    await wheel(tester, europeCentre, const Offset(0, 120), times: 24);
+    expect(railLit(tester, 'Europe'), isFalse,
+        reason: 'zooming out must clear the stale continent click');
+    expect(railLit(tester, 'World'), isTrue,
+        reason: 'at the fitted world view the World row lights');
+    await mouse.removePointer();
+    await tester.pump();
+
+    // Re-select Europe, then pan the centre off it: the row clears again
+    // and no preset row lights for the hand-panned framing.
+    await tester.tap(find.text('Europe'));
+    await tester.pumpAndSettle();
+    expect(railLit(tester, 'Europe'), isTrue);
+    await tester.dragFrom(europeCentre, const Offset(620, 0));
+    await tester.pump();
+    expect(railLit(tester, 'Europe'), isFalse,
+        reason: 'panning the centre off Europe must clear its rail row');
+    expect(railLit(tester, 'World'), isFalse,
+        reason: 'a hand-panned custom framing lights no preset row');
+
     await tester.pumpWidget(const SizedBox());
     state.dispose();
   });
