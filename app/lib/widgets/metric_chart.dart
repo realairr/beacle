@@ -697,8 +697,9 @@ class _ChartPainter extends CustomPainter {
 
     const pad = 7.0;
     var left = x + 12;
-    if (left + tp.width + pad * 2 > size.width)
+    if (left + tp.width + pad * 2 > size.width) {
       left = x - tp.width - pad * 2 - 12;
+    }
     final rect = Rect.fromLTWH(
         left, plot.top + 4, tp.width + pad * 2, tp.height + pad * 2);
 

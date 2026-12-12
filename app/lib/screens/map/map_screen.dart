@@ -1126,8 +1126,9 @@ class _MapPainter extends CustomPainter {
       var tipX = hoveredPos!.dx - boxW / 2;
       var tipY = hoveredPos!.dy - boxH - 12;
       if (tipX < 8) tipX = 8;
-      if (tipX + boxW > canvasSize.width - 8)
+      if (tipX + boxW > canvasSize.width - 8) {
         tipX = canvasSize.width - 8 - boxW;
+      }
       if (tipY < 8) tipY = hoveredPos!.dy + 14;
 
       final tipRect = Rect.fromLTWH(tipX, tipY, boxW, boxH);

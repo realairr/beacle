@@ -721,7 +721,7 @@ class _InfraCardState extends State<_InfraCard> {
               children: [
                 _MiniStat(label: 'CPU', value: m == null ? '—' : '${m.cpuPercent.toStringAsFixed(0)}%'),
                 _MiniStat(label: 'RAM', value: m == null ? '—' : '${m.memPercent.toStringAsFixed(0)}%'),
-                _MiniStat(label: context.l.t('ovPing'), value: pingMs == null ? '—' : '${pingMs!.toStringAsFixed(0)} ms'),
+                _MiniStat(label: context.l.t('ovPing'), value: pingMs == null ? '—' : '${pingMs.toStringAsFixed(0)} ms'),
               ],
             ),
             const SizedBox(height: 10),

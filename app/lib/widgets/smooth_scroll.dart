@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 /// Desktop wheel scrolling with immediate response. Flutter's default is fine
 /// for trackpads; this layer only routes nested wheel events to the innermost
@@ -107,7 +108,7 @@ class SmoothListView extends StatelessWidget {
             shrinkWrap: shrinkWrap,
             padding: padding,
             itemExtent: itemExtent,
-            cacheExtent: 400,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(400),
             itemCount: itemCount,
             itemBuilder: itemBuilder!,
           );
@@ -120,7 +121,7 @@ class SmoothListView extends StatelessWidget {
           shrinkWrap: shrinkWrap,
           padding: padding,
           itemExtent: itemExtent,
-          cacheExtent: 400,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(400),
           children: children!,
         );
       },

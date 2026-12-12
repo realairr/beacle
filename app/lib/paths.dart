@@ -55,7 +55,7 @@ class BeaclePaths {
 
   static String backendBinaryName() => Platform.isWindows ? 'beacle-backend.exe' : 'beacle-backend';
 
-  static String get backendBinary => '$installDir${_sep}${backendBinaryName()}';
+  static String get backendBinary => '$installDir$_sep${backendBinaryName()}';
 
   static void ensureDirs() {
     for (final d in [configDir, dataDir, cacheDir, logsDir, '$dataDir${_sep}bin']) {

@@ -8,7 +8,6 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'common.dart';
-import 'smooth_scroll.dart';
 
 /// OS package banner for the server stats page: pending APT/DNF updates,
 /// reboot-required flag, and a dialog with the package list + one-click

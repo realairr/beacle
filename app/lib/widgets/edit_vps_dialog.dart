@@ -95,9 +95,10 @@ class _EditVpsDialogState extends State<_EditVpsDialog> {
     if (ok != true || !mounted) return;
     setState(() => _switchingBack = true);
     try {
-      context.read<AppState>().onUserAction();
-      await context.read<AppState>().api.switchBackTailscale(widget.vps.id);
-      await context.read<AppState>().refreshAll();
+      final state = context.read<AppState>();
+      state.onUserAction();
+      await state.api.switchBackTailscale(widget.vps.id);
+      await state.refreshAll();
       if (mounted) {
         Navigator.pop(context);
         showToast(context, context.l.t('serverUpdated'));
