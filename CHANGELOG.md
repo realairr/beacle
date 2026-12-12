@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.2.14 — 2026-12-12
+
+### Fixed
+
+- **Map wheel zoom drifting sideways** — scrolling over the right or
+  bottom half of the map slid the world sideways instead of zooming
+  toward the cursor (fixed in the republished 2.2.13; included here as
+  a numbered release).
+- **History charts zooming to the centre** — Ctrl+wheel now zooms at
+  the cursor, in proportion to the wheel delta, the way Google
+  Analytics zooms. It used to zoom around the window centre with a
+  fixed step per event, so a trackpad's stream of small deltas
+  collapsed the window instantly and the chart felt heavy. Charts now
+  paint only the samples inside the visible window.
+- **Files VPS picker lagging on open** — the server picker is a
+  lightweight popup now instead of a DropdownButton: items are built
+  once, the open animation is half as long, and menu dots carry no
+  blurred shadow to re-raster every frame. Look and behaviour are
+  unchanged.
+
+### Changed
+
+- Analyzer warning and info lints cleaned up (including the
+  `cacheExtent` → `scrollCacheExtent` migration), so the Build check
+  workflow passes again.
+
 ## 2.2.13 — 2026-12-11
 
 ### Fixed
