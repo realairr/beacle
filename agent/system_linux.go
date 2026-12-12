@@ -408,7 +408,7 @@ func (c *linuxCollector) Metrics() (shared.SystemMetrics, error) {
 		fmt.Sscanf(string(b), "%f", &uptime)
 	}
 
-	pct, perCore, model, cores, hostname, osName, kernel := c.cpuMon.snapshot()
+	pct, perCore, model, cores, hostname, osName, kernel, throttledUsec := c.cpuMon.snapshot()
 
 	m := shared.SystemMetrics{
 		Hostname:           hostname,
@@ -419,6 +419,7 @@ func (c *linuxCollector) Metrics() (shared.SystemMetrics, error) {
 		CPUCores:           cores,
 		CPUModel:           model,
 		CPUPerCore:         perCore,
+		CPUThrottledUsec:   throttledUsec,
 		MemTotalBytes:      memTotal,
 		MemUsedBytes:       memUsed,
 		MemCachedBytes:     cacheBytes,

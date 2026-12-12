@@ -110,7 +110,14 @@ type SystemMetrics struct {
 	CPUCores   int     `json:"cpu_cores"`
 	CPUModel   string  `json:"cpu_model"`
 	// CPUPerCore is per-logical-CPU usage (0–100), same order as /proc/stat cpuN.
+	// Empty inside containers: those lines are the host's cores, and cgroups
+	// expose no per-CPU breakdown of the container's own usage.
 	CPUPerCore []float64 `json:"cpu_per_core,omitempty"`
+	// CPUThrottledUsec is the cumulative time the measured CPU cgroup spent
+	// throttled by its quota (microseconds; cgroup v2 throttled_usec, v1
+	// throttled_time). Zero on unrestricted machines and on the /proc/stat
+	// fallback path.
+	CPUThrottledUsec uint64 `json:"cpu_throttled_usec,omitempty"`
 	// MemUsedBytes / MemPercent: app usage (MemTotal − MemAvailable). Cache is reclaimable.
 	MemTotalBytes uint64  `json:"mem_total_bytes"`
 	MemUsedBytes  uint64  `json:"mem_used_bytes"`
