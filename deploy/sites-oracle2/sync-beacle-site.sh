@@ -13,7 +13,7 @@ rsync -avz \
   "$DEST"
 
 rsync -avz --delete \
-  "$SITE/demo/" \
-  "$DEST"
+  "$SITE/shots/" \
+  "${DEST}shots/"
 
 echo "Synced to $DEST — reload not required (static files)."

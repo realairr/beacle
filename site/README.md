@@ -7,7 +7,9 @@ Caddy (`deploy/sites-oracle2/`).
 above (thin `gh-pages` branch; republish with `publish-gh-pages-redirect.ps1`).
 
 - `index.html`, `favicon.ico`, `demo-poster.png` — landing page (plain HTML).
-- `demo/` — Flutter web build of the panel against fake data (generated; do not
+- `shots/` — app screenshots used by the page (copies from `docs/screenshots/`).
+- `demo/` — Flutter web build of the panel against fake data; the landing page
+  does not embed it at the moment (generated; do not
   edit by hand).
 - `demo-src/` — Flutter project used to build the demo.
 
