@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Beacle: all your servers in one desktop app</title>
 <link rel="icon" href="favicon.ico">
-<meta name="description" content="All your servers in one desktop app. Free and open source.">
+<meta name="description" content="Your VPSes in one desktop app: no web panel to host, no VPN to set up. Free and open source.">
 <meta property="og:title" content="Beacle">
-<meta property="og:description" content="See what's down, restart containers, read logs and open a shell on any of your servers. Free and open source.">
+<meta property="og:description" content="No web panel to host, no VPN to set up. Offline alerts are checked by a second server before they reach you.">
 <meta property="og:image" content="https://beacle.realairr.cc/demo-poster.png">
 <meta name="theme-color" content="#050505">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -217,7 +217,7 @@
 
 <header class="hero wrap">
   <h1>All your servers in one desktop app</h1>
-  <p>See what's down, restart containers, read logs and open a shell on any of your VPSes. Free, open source, and it runs on your own computer.</p>
+  <p>Run your VPSes from your own computer: no web panel to host, no VPN to set up, no SSH keys to copy. When one drops, another of your servers checks it before you get the message.</p>
   <div class="cta">
     <a class="btn go" id="dl-main" href="https://github.com/realairr/beacle/releases/latest">Download for Windows</a>
     <a class="btn" href="https://github.com/realairr/beacle">View on GitHub</a>
@@ -234,8 +234,8 @@
 
 <section id="features" class="wrap">
   <div class="head">
-    <h2>What you can do with it</h2>
-    <p>Install a small agent on each server. Everything else happens in the app.</p>
+    <h2>More than a list of green dots</h2>
+    <p>One small agent per server. The app does the rest, from your desk.</p>
   </div>
   <div class="bento">
 
@@ -246,8 +246,8 @@
           <div class="wb" id="f-docker"></div>
         </div>
       </div>
-      <h3>Every container in one list</h3>
-      <p>Read logs, run a command, check stats, restart or bring up a compose project, whichever server it lives on.</p>
+      <h3>Forget which box it's on</h3>
+      <p>Press Ctrl+K and type a name. Containers, services, screen sessions and proxy sites on every server come up, ready to open.</p>
     </div>
 
     <div class="tile c5 reveal">
@@ -255,12 +255,12 @@
         <div class="line" id="tk1"></div>
         <div class="line rev" id="tk2"></div>
       </div>
-      <h3>Works with what you already run</h3>
-      <p>Beacle reads it straight from the server. You don't have to move anything or change how you deploy.</p>
+      <h3>Goes past Docker</h3>
+      <p>Services, cron jobs, OS updates, system logs and the firewall. Before a firewall change you see the exact commands, and it refuses to lock you out of SSH.</p>
     </div>
 
     <div class="tile c5 color lilac reveal">
-      <div class="txt"><h3>No VPN to set up</h3><p>The app and the agent make their own encrypted tunnel. You can close port 22.</p></div>
+      <div class="txt"><h3>No VPN to set up</h3><p>WireGuard is built into the app and the agent. No third-party account, and port 22 can stay closed.</p></div>
       <div class="side-mock">
         <div class="h">web-1 <span>🔒</span></div>
         <div class="i">SSH <span class="x">not needed</span></div>
@@ -272,22 +272,25 @@
 
     <div class="tile c4 reveal">
       <div class="mock">
-        <div class="win"><div class="wh"><span class="dot"></span><b>web-1</b><span class="dim">· shell</span></div>
-          <div class="wb code" id="f-term" style="height: 168px; overflow: hidden"></div></div>
+        <div class="win"><div class="wh"><b>Run command</b><span class="dim">· 3 servers</span></div>
+          <div class="wb code" style="height: 168px; overflow: hidden"><span style="color:var(--ok)">$</span> docker compose pull
+<span class="c">web-1     exit 0   2 images pulled</span>
+<span class="c">db-1      exit 0   up to date</span>
+<span style="color:var(--err)">edge-ams  exit 1   no space left</span></div></div>
       </div>
-      <h3>A shell without SSH keys</h3>
-      <p>Open a terminal through the agent, or run a saved command on several servers at once.</p>
+      <h3>One command, every server</h3>
+      <p>Tick the servers, run it once and read each one's output and exit code. No SSH keys to hand out first.</p>
     </div>
 
     <div class="tile c4 reveal">
       <div class="mock">
         <div class="row err pulse"><span class="dot err"></span><b>ci-runner</b><span class="dim">offline</span><span class="r">now</span></div>
-        <div class="row warn"><span class="dot warn"></span><b>db-1</b><span class="dim">disk 91%</span><span class="r">4m</span></div>
-        <div class="row warn"><span class="dot warn"></span><b>web-1</b><span class="dim">cert, 11 days</span><span class="r">2h</span></div>
-        <div class="row resolved"><span class="dot off"></span><b>edge-ams</b><span class="dim">cpu 92%</span><span class="r">resolved</span></div>
+        <div class="row"><span class="dot"></span><b>edge-ams</b><span class="dim">checked: no answer</span><span class="r">✓</span></div>
+        <div class="row"><span class="dot"></span><b>Telegram</b><span class="dim">message sent</span><span class="r">✓</span></div>
+        <div class="row"><span class="dot off"></span><b>your PC</b><span class="dim">switched off</span><span class="r">not needed</span></div>
       </div>
-      <h3>Alerts that don't repeat</h3>
-      <p>A disk that hovers around the limit tells you once, not every few seconds.</p>
+      <h3>Alerts with a second opinion</h3>
+      <p>Another server checks before you hear a box is down. Your servers send it to Discord, Telegram or ntfy, even with your PC off.</p>
     </div>
 
     <div class="tile c4 reveal">
@@ -295,22 +298,18 @@
         <div class="win"><div class="wh"><b>CPU</b><span class="dim">· db-1 · 7 days</span></div>
           <div class="wb"><svg class="chart" id="f-chart" viewBox="0 0 300 150" preserveAspectRatio="none"></svg></div></div>
       </div>
-      <h3>A week of history</h3>
-      <p>Scroll back, zoom in and click a spike to see what was running then.</p>
+      <h3>Who ate the CPU at 3 a.m.?</h3>
+      <p>Click a spike in the last seven days to see what was running that minute. A filling disk says how many days it has left.</p>
     </div>
 
     <div class="tile c6 color yellow reveal">
-      <div class="txt"><h3>Extend it with Lua</h3><p>Plugins add metrics, alerts, tabs and server cards. Install a .zip from Settings.</p></div>
-      <div class="side-mock" style="background: rgba(20,20,20,.88); color: #e4e4e7">
-        <div class="h" style="border-color: rgba(255,255,255,.08)">agent.lua <span class="mono" style="opacity:.5">temp</span></div>
-<div class="code" style="padding: 10px 14px; font-size: 12px"><span class="kw">local</span> ZONE =
-  <span class="s">"/sys/class/thermal/thermal_zone0/temp"</span>
-
-beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
-  <span class="kw">local</span> raw = beacle.read(ZONE)
-  beacle.metric(<span class="s">"cpu_temp"</span>,
-    tonumber(raw) / <span class="s">1000</span>)
-<span class="kw">end</span>)</div>
+      <div class="txt"><h3>SSH access that expires</h3><p>Someone needs to get in for an hour? Make a separate, non-root login with a one-time password. Beacle deletes it when the time is up.</p></div>
+      <div class="side-mock">
+        <div class="h">Temporary SSH login <span class="mono" style="opacity:.5">db-1</span></div>
+        <div class="i">User <span class="x">beacle-7f3a91</span></div>
+        <div class="i">Password <span class="x">shown once</span></div>
+        <div class="i">Valid for <span class="x">1 hour</span></div>
+        <div class="i">sudo <span class="x">off</span></div>
       </div>
     </div>
 
@@ -320,8 +319,8 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
         <div class="row"><span class="dot"></span><b>api.example.com</b><span class="dim">→ :8080</span><span class="r"><span class="chip ok">TLS</span></span></div>
         <div class="row warn"><span class="dot warn"></span><b>stats.example.com</b><span class="dim">→ :3001</span><span class="r"><span class="chip warn">11 days</span></span></div>
       </div>
-      <h3>Reverse proxy without config files</h3>
-      <p>Add sites in Caddy or Nginx Proxy Manager, and see which certificates are about to expire.</p>
+      <h3>A broken renewal, two weeks early</h3>
+      <p>Add sites in Caddy or Nginx Proxy Manager. If a certificate has 14 days left and is still not renewed, you get an alert.</p>
     </div>
 
   </div>
@@ -329,8 +328,8 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
 
 <section id="plugins" class="wrap">
   <div class="head">
-    <h2>Add what's missing with plugins</h2>
-    <p>A plugin is a few Lua files. Install one from the Marketplace, or write your own.</p>
+    <h2>Your panel, your extra tabs</h2>
+    <p>A few Lua files can add metrics, alerts, tabs and cards, without forking Beacle.</p>
   </div>
   <div class="bento">
     <div class="tile c5 reveal">
@@ -338,8 +337,8 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
         <div class="win"><div class="wh"><b>Marketplace</b><span class="dim">· in the sidebar</span></div>
           <div class="wb plist" id="p-list"></div></div>
       </div>
-      <h3>Install with one click</h3>
-      <p>You get the code that was reviewed with your version of Beacle.</p>
+      <h3>Reviewed code, pinned</h3>
+      <p>The Marketplace installs exactly what was reviewed for your version of Beacle, not whatever was pushed last.</p>
     </div>
     <div class="tile c7 reveal">
       <div class="mock">
@@ -351,8 +350,8 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
             <div style="display:flex;gap:10px;justify-content:flex-end;padding-top:14px"><span class="btn" style="height:34px">Cancel</span><span class="btn light" style="height:34px">Install</span></div>
           </div></div>
       </div>
-      <h3>You see its permissions first</h3>
-      <p>Each plugin lists the files, programs and addresses it needs, with risky ones in red. It can't use anything else.</p>
+      <h3>Nothing it didn't ask for</h3>
+      <p>Before installing you see which files, programs and addresses a plugin wants, risky ones in red. The sandbox blocks everything else.</p>
     </div>
     <div class="tile c6 reveal">
       <div class="mock">
@@ -366,11 +365,11 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
   <span class="kw">end</span>
 <span class="kw">end</span>)</div></div>
       </div>
-      <h3>Runs where you need it</h3>
-      <p><code style="font-family:var(--mono)">agent.lua</code> collects data on each server. <code style="font-family:var(--mono)">backend.lua</code> adds tabs, cards and alerts to the app.</p>
+      <h3>One plugin, both ends</h3>
+      <p><code style="font-family:var(--mono)">agent.lua</code> reads things on each server. <code style="font-family:var(--mono)">backend.lua</code> turns them into tabs, cards and alerts in the app.</p>
     </div>
     <div class="tile c6 color green reveal">
-      <div class="txt"><h3>Write your first one</h3><p>The guide has an API reference, editor types and three example plugins.</p>
+      <div class="txt"><h3>Save the file, see it live</h3><p>Link a folder and the plugin reloads on every save. The guide has examples, editor types and the whole API.</p>
         <a class="btn light" style="margin-top:20px;align-self:flex-start" href="https://github.com/realairr/beacle/blob/main/docs/plugins/README.md">Read the plugin guide</a></div>
     </div>
   </div>
@@ -379,7 +378,7 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
 <section id="setup" class="wrap">
   <div class="how">
     <div class="side2 reveal">
-      <div class="head how-head"><h2>Set up your first server</h2><p>About five minutes, with no account to create.</p></div>
+      <div class="head how-head"><h2>Set up your first server</h2><p>No account, no Beacle cloud, no database to look after.</p></div>
       <ol class="steps" id="steps">
         <li class="on"><span class="mono">01</span>Install the app</li>
         <li><span class="mono">02</span>Add a server</li>
@@ -388,10 +387,10 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
       </ol>
     </div>
     <div class="stack">
-      <div class="scard"><div class="top"><span class="tag mono">App</span><span class="mono">01 / 04</span></div><div><h3>Install the app</h3><p>Download Beacle and follow the short first-run wizard.</p></div></div>
-      <div class="scard"><div class="top"><span class="tag mono">WireGuard</span><span class="mono">02 / 04</span></div><div><h3>Add a server</h3><p>Enter a name and its public IP. Beacle checks that it can reach it.</p></div></div>
+      <div class="scard"><div class="top"><span class="tag mono">App</span><span class="mono">01 / 04</span></div><div><h3>Install the app</h3><p>It's a desktop program, so there is no panel to deploy, secure or put behind a domain.</p></div></div>
+      <div class="scard"><div class="top"><span class="tag mono">WireGuard</span><span class="mono">02 / 04</span></div><div><h3>Add a server</h3><p>Enter a name and its public IP. Beacle tests the path before you install anything.</p></div></div>
       <div class="scard"><div class="top"><span class="tag mono">Agent</span><span class="mono">03 / 04</span></div><div><h3>Paste one command</h3><p>Run it on the server with sudo. It installs the agent for amd64 or arm64 and opens UDP 51931.</p><code>curl -fsSL …/install_agent.sh | sudo bash -s -- …</code></div></div>
-      <div class="scard"><div class="top"><span class="tag mono">Live</span><span class="mono">04 / 04</span></div><div><h3>Watch it connect</h3><p>The tunnel comes up and the server's data appears in the app.</p></div></div>
+      <div class="scard"><div class="top"><span class="tag mono">Live</span><span class="mono">04 / 04</span></div><div><h3>Watch it connect</h3><p>Containers, services and proxy sites show up by themselves. There is nothing to configure.</p></div></div>
     </div>
   </div>
 </section>
@@ -415,7 +414,7 @@ beacle.every(<span class="s">10</span>, <span class="kw">function</span>()
       <h3>macOS</h3><div class="req">Not signed yet, so right-click and choose Open the first time.</div><span class="go">Download for macOS ↗</span>
     </a>
     <div class="agent reveal">
-      <div><h3>Agent for your servers</h3><p>Linux on amd64 or arm64, installed from the app.</p></div>
+      <div><h3>Agent for your servers</h3><p>Linux on amd64 or arm64, including IPv6-only servers and systems without systemd.</p></div>
       <code>sha256sum -c SHA256SUMS.txt</code>
     </div>
   </div>
@@ -510,21 +509,8 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
 const week = Array.from({ length: 84 }, (_, i) => 20 + 8 * Math.sin(i / 4) + Math.random() * 6 + (i === 58 ? 55 : i === 59 ? 30 : 0));
 drawChart('#f-chart', week);
 const chips = (a) => (a.concat(a)).map(x => `<span>${x}</span>`).join('');
-$('#tk1').innerHTML = chips(['Docker', 'systemd', 'Caddy', 'Nginx Proxy Manager', 'cron', 'ufw', 'Compose']);
-$('#tk2').innerHTML = chips(['screen', 'nohup', 'Tailscale', 'WireGuard', 'Lua plugins', 'amd64', 'arm64']);
-// terminal w kafelku pisze sam
-const script = ['uptime -p', 'up 41 days, 3 hours', 'docker compose pull', 'Pulled shop-web, shop-api', 'docker compose up -d', 'Recreated 2 containers', 'systemctl is-active caddy', 'active'];
-let li = 0, ci = 0, lines = [];
-function tick() {
-  const el = $('#f-term'); const cmd = li % 2 === 0;
-  if (li >= script.length) { li = 0; lines = []; }
-  const cur = script[li];
-  if (cmd && ci < cur.length) { ci++; setTimeout(tick, 60 + Math.random() * 60); }
-  else { lines.push((cmd ? '<span style="color:var(--ok)">root@web-1:~#</span> ' : '<span class="c">') + cur + (cmd ? '' : '</span>')); li++; ci = 0; setTimeout(tick, cmd ? 300 : 900); }
-  const typing = li < script.length && li % 2 === 0 ? `<span style="color:var(--ok)">root@web-1:~#</span> ${script[li].slice(0, ci)}<span class="caret"></span>` : '';
-  el.innerHTML = lines.slice(-6).join('<br>') + (lines.length ? '<br>' : '') + typing;
-}
-tick();
+$('#tk1').innerHTML = chips(['systemd', 'cron', 'ufw', 'firewalld', 'iptables', 'APT', 'DNF']);
+$('#tk2').innerHTML = chips(['Docker', 'Compose', 'Caddy', 'Nginx Proxy Manager', 'screen', 'nohup', 'auth.log']);
 
 
 /* ---------- live app: Flutter Web build of the panel on made-up data ---------- */
