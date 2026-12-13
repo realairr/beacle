@@ -18,7 +18,15 @@ class _SmoothMouseScroll extends StatefulWidget {
   final _SmoothBuilder builder;
   final ScrollController? controller;
 
-  const _SmoothMouseScroll({required this.axis, required this.builder, this.controller});
+  /// Explicit physics (e.g. NeverScrollableScrollPhysics while a modifier
+  /// is held). Null keeps the historical clamping default.
+  final ScrollPhysics? physics;
+
+  const _SmoothMouseScroll(
+      {required this.axis,
+      required this.builder,
+      this.controller,
+      this.physics});
 
   @override
   State<_SmoothMouseScroll> createState() => _SmoothMouseScrollState();
@@ -30,6 +38,14 @@ class _SmoothMouseScrollState extends State<_SmoothMouseScroll> {
 
   void _onPointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || !_controller.hasClients) return;
+    // An explicit physics that refuses user offsets (NeverScrollable)
+    // must silence this layer too: the Scrollable inside already
+    // declined the event, so registering here would scroll anyway.
+    final physics = widget.physics;
+    if (physics != null &&
+        !physics.shouldAcceptUserOffset(_controller.position)) {
+      return;
+    }
     GestureBinding.instance.pointerSignalResolver.register(event, (resolved) {
       if (resolved is! PointerScrollEvent) return;
       final position = _controller.position;
@@ -53,7 +69,8 @@ class _SmoothMouseScrollState extends State<_SmoothMouseScroll> {
   Widget build(BuildContext context) {
     return Listener(
       onPointerSignal: _onPointerSignal,
-      child: widget.builder(context, _controller, const ClampingScrollPhysics()),
+      child: widget.builder(context, _controller,
+          widget.physics ?? const ClampingScrollPhysics()),
     );
   }
 }
@@ -69,6 +86,10 @@ class SmoothListView extends StatelessWidget {
   final ScrollController? controller;
   final double? itemExtent;
 
+  /// Explicit scroll physics; null keeps the clamping default. Passing
+  /// NeverScrollableScrollPhysics locks wheel and drag scrolling.
+  final ScrollPhysics? physics;
+
   const SmoothListView({
     super.key,
     this.scrollDirection = Axis.vertical,
@@ -77,6 +98,7 @@ class SmoothListView extends StatelessWidget {
     this.padding,
     this.controller,
     this.itemExtent,
+    this.physics,
     this.children = const <Widget>[],
   })  : itemCount = null,
         itemBuilder = null;
@@ -89,6 +111,7 @@ class SmoothListView extends StatelessWidget {
     this.padding,
     this.controller,
     this.itemExtent,
+    this.physics,
     required int this.itemCount,
     required IndexedWidgetBuilder this.itemBuilder,
   }) : children = null;
@@ -98,6 +121,7 @@ class SmoothListView extends StatelessWidget {
     return _SmoothMouseScroll(
       axis: scrollDirection,
       controller: controller,
+      physics: physics,
       builder: (context, controller, physics) {
         if (itemBuilder != null) {
           return ListView.builder(
