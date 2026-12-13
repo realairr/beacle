@@ -16,4 +16,9 @@ rsync -avz --delete \
   "$SITE/shots/" \
   "${DEST}shots/"
 
+# the live demo is a local build (site/demo is not in git); skip when absent
+if [ -f "$SITE/demo/index.html" ]; then
+  rsync -avz --delete "$SITE/demo/" "${DEST}demo/"
+fi
+
 echo "Synced to $DEST — reload not required (static files)."

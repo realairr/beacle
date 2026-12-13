@@ -17,7 +17,7 @@ above (thin `gh-pages` branch; republish with `publish-gh-pages-redirect.ps1`).
 
 ```bash
 cd site/demo-src
-flutter build web --release --base-href ./
+flutter build web --release --base-href /demo/
 # output lands in site/demo-src/build/web
 ```
 

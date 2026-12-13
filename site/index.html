@@ -59,6 +59,12 @@
   .shot img { width: 100%; aspect-ratio: 16 / 10; border: 1px solid var(--border-hi); border-radius: 12px; }
   .shot figcaption { color: var(--dimmer); font-size: 13px; margin-top: 12px; }
   figure { margin: 0; }
+  .screen { position: relative; }
+  .screen iframe { display: none; position: absolute; top: 0; left: 0; width: 1280px; height: 800px; border: 0; transform-origin: 0 0; background: var(--bg); }
+  .screen.live iframe { display: block; }
+  .screen .try { position: absolute; left: 50%; bottom: 24px; translate: -50% 0; height: 44px; cursor: pointer; }
+  .screen .try[hidden] { display: none; }
+  @media (max-width: 900px) { .screen .try { display: none; } }
 
   section.wrap { padding-top: 128px; }
   .head { max-width: 620px; margin-bottom: 40px; }
@@ -178,7 +184,11 @@
 
   <figure class="shot">
     <div class="views" role="group" aria-label="Screens of the app" id="views"></div>
-    <img id="shot" src="shots/overview.png" alt="Beacle Overview screen" width="1280" height="800">
+    <div class="screen" id="screen">
+      <img id="shot" src="shots/overview.png" alt="Beacle Overview screen" width="1280" height="800">
+      <iframe id="demo" title="Beacle live demo"></iframe>
+      <button type="button" class="btn go try" id="try" hidden>Click to try it here</button>
+    </div>
     <figcaption><span id="cap">Totals for every server, with the things that need you listed first.</span> Screenshots use example data.</figcaption>
   </figure>
 </header>
@@ -429,10 +439,22 @@ const VIEWS = [
   ['files', 'Files', 'Browse, edit and upload files on a server.'],
 ];
 const shot = $('#shot');
+/* live demo: the real app on made-up data, loaded only when asked for */
+const screenEl = $('#screen'), demo = $('#demo'), tryBtn = $('#try');
+const fit = () => { demo.style.transform = `scale(${screenEl.clientWidth / 1280})`; };
+addEventListener('resize', fit);
+fetch('demo/index.html', { method: 'HEAD' }).then(r => { tryBtn.hidden = !r.ok; if (r.ok) tryBtn.dataset.ok = 1; }).catch(() => {});
+tryBtn.onclick = () => {
+  if (!demo.src) demo.src = 'demo/';
+  screenEl.classList.add('live'); tryBtn.hidden = true; fit();
+  document.querySelectorAll('#views button').forEach(x => x.setAttribute('aria-pressed', false));
+  $('#cap').textContent = 'Live demo, click around. It runs an older version than the screenshots.';
+};
 VIEWS.forEach(([id, name, cap], i) => {
   const b = document.createElement('button');
   b.type = 'button'; b.textContent = name; b.setAttribute('aria-pressed', i === 0);
   b.onclick = () => {
+    screenEl.classList.remove('live'); if (tryBtn.dataset.ok) tryBtn.hidden = false;
     shot.src = `shots/${id}.png`; shot.alt = `Beacle ${name} screen`; $('#cap').textContent = cap;
     document.querySelectorAll('#views button').forEach(x => x.setAttribute('aria-pressed', x === b));
   };

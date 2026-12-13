@@ -28,6 +28,7 @@ release/linux/LINUX_TARBALL_MISSING.txt
 release/agent/beacle-agent*
 release/agent/VERSION
 claude.md
+site/demo/
 HANDOFF.md
 WORKLOG.md
 output.txt
