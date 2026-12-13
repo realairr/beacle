@@ -52,19 +52,14 @@
   .ver a { color: var(--dim); text-decoration: underline; text-underline-offset: 3px; }
 
   .shot { margin-top: 56px; }
-  .views { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 12px; }
-  .views button { flex: none; height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--dimmer); font-size: 14px; cursor: pointer; }
-  .views button:hover { color: var(--text); }
-  .views button[aria-pressed="true"] { background: var(--card-hi); border-color: var(--border-hi); color: var(--text); }
   .shot img { width: 100%; aspect-ratio: 16 / 10; border: 1px solid var(--border-hi); border-radius: 12px; }
   .shot figcaption { color: var(--dimmer); font-size: 13px; margin-top: 12px; }
   figure { margin: 0; }
-  .screen { position: relative; }
-  .screen iframe { display: none; position: absolute; top: 0; left: 0; width: 1280px; height: 800px; border: 0; transform-origin: 0 0; background: var(--bg); }
-  .screen.live iframe { display: block; }
-  .screen .try { position: absolute; left: 50%; bottom: 24px; translate: -50% 0; height: 44px; cursor: pointer; }
-  .screen .try[hidden] { display: none; }
-  @media (max-width: 900px) { .screen .try { display: none; } }
+  .screen { position: relative; aspect-ratio: 16 / 10; overflow: hidden; border: 1px solid var(--border-hi); border-radius: 12px; background: var(--bg); }
+  .screen img { position: absolute; inset: 0; height: 100%; border: 0; border-radius: 0; }
+  .screen iframe { position: absolute; top: 0; left: 0; width: 1280px; height: 800px; border: 0; transform-origin: 0 0; opacity: 0; pointer-events: none; }
+  .screen.live iframe { opacity: 1; pointer-events: auto; }
+  .screen.live img { visibility: hidden; }
 
   section.wrap { padding-top: 128px; }
   .head { max-width: 620px; margin-bottom: 40px; }
@@ -183,13 +178,10 @@
   <p class="ver"><span id="ver">GPLv3.</span> Also for <a data-os="win" href="https://github.com/realairr/beacle/releases/latest">Windows</a>, <a data-os="linux" href="https://github.com/realairr/beacle/releases/latest">Linux</a> and <a data-os="mac" href="https://github.com/realairr/beacle/releases/latest">macOS</a>.</p>
 
   <figure class="shot">
-    <div class="views" role="group" aria-label="Screens of the app" id="views"></div>
     <div class="screen" id="screen">
       <img id="shot" src="shots/overview.png" alt="Beacle Overview screen" width="1280" height="800">
-      <iframe id="demo" title="Beacle live demo"></iframe>
-      <button type="button" class="btn go try" id="try" hidden>Click to try it here</button>
     </div>
-    <figcaption><span id="cap">Totals for every server, with the things that need you listed first.</span> Screenshots use example data.</figcaption>
+    <figcaption id="cap">Screenshot with example data.</figcaption>
   </figure>
 </header>
 
@@ -427,39 +419,25 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
 const week = Array.from({ length: 84 }, (_, i) => 20 + 8 * Math.sin(i / 4) + Math.random() * 6 + (i === 58 ? 55 : i === 59 ? 30 : 0));
 drawChart('#f-chart', week);
 
-/* ---------- screen switcher ---------- */
-const VIEWS = [
-  ['overview', 'Overview', 'Totals for every server, with the things that need you listed first.'],
-  ['servers', 'Servers', 'CPU per core, memory, disks and network for one server.'],
-  ['docker', 'Docker', 'Containers from all servers, with logs, shell and restart next to each.'],
-  ['services', 'Services', 'systemd units, processes, screen and nohup sessions.'],
-  ['proxy', 'Proxy', 'Sites, the ports they point to and their certificates.'],
-  ['map', 'Map', 'Where your servers are.'],
-  ['ssh', 'SSH', 'A shell on any server, plus your saved commands.'],
-  ['files', 'Files', 'Browse, edit and upload files on a server.'],
-];
-const shot = $('#shot');
-/* live demo: the real app on made-up data, loaded only when asked for */
-const screenEl = $('#screen'), demo = $('#demo'), tryBtn = $('#try');
-const fit = () => { demo.style.transform = `scale(${screenEl.clientWidth / 1280})`; };
-addEventListener('resize', fit);
-fetch('demo/index.html', { method: 'HEAD' }).then(r => { tryBtn.hidden = !r.ok; if (r.ok) tryBtn.dataset.ok = 1; }).catch(() => {});
-tryBtn.onclick = () => {
-  if (!demo.src) demo.src = 'demo/';
-  screenEl.classList.add('live'); tryBtn.hidden = true; fit();
-  document.querySelectorAll('#views button').forEach(x => x.setAttribute('aria-pressed', false));
-  $('#cap').textContent = 'Live demo, click around. It runs an older version than the screenshots.';
+/* ---------- live app: Flutter Web build of the panel on made-up data ---------- */
+// Desktop only: the app is laid out for 1280x800 and would be unreadably small on a phone.
+const screenEl = $('#screen'), wide = matchMedia('(min-width: 900px)');
+let demo;
+const fit = () => { if (demo) demo.style.transform = `scale(${screenEl.clientWidth / 1280})`; };
+const loadDemo = () => {
+  if (demo || !wide.matches) return;
+  demo = document.createElement('iframe');
+  demo.title = 'Beacle live demo'; demo.src = 'demo/';
+  screenEl.append(demo); fit();
 };
-VIEWS.forEach(([id, name, cap], i) => {
-  const b = document.createElement('button');
-  b.type = 'button'; b.textContent = name; b.setAttribute('aria-pressed', i === 0);
-  b.onclick = () => {
-    screenEl.classList.remove('live'); if (tryBtn.dataset.ok) tryBtn.hidden = false;
-    shot.src = `shots/${id}.png`; shot.alt = `Beacle ${name} screen`; $('#cap').textContent = cap;
-    document.querySelectorAll('#views button').forEach(x => x.setAttribute('aria-pressed', x === b));
-  };
-  $('#views').append(b);
+addEventListener('message', e => {
+  if (!demo || e.source !== demo.contentWindow || e.data !== 'beacle-demo-ready') return;
+  screenEl.classList.add('live');
+  $('#cap').textContent = 'This is the app itself, running in your browser on example data. Click around.';
 });
+addEventListener('resize', fit);
+wide.addEventListener('change', loadDemo);
+loadDemo();
 
 /* ---------- pluginy z Marketplace i ostatnie wydania ---------- */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);

@@ -432,6 +432,19 @@ class DockerExecResult {
         truncated = _b(j['truncated']);
 }
 
+class ShellCommandStatus {
+  final bool running, truncated;
+  final String output, error;
+  final int? exitCode;
+
+  ShellCommandStatus.fromJson(Map<String, dynamic> j)
+      : running = _b(j['running']),
+        truncated = _b(j['truncated']),
+        output = _s(j['output']),
+        error = _s(j['error']),
+        exitCode = j['exit_code'] as int?;
+}
+
 /// Estimate of what a docker prune would reclaim, shown on the confirmation.
 class PrunePreview {
   final int danglingImages, unusedVolumes;
@@ -824,6 +837,31 @@ class SshHost {
 }
 
 /// One chunk of a remote file; [data] is base64 on the wire.
+class FsSearchMatch {
+  final String path, preview;
+  final int line;
+
+  const FsSearchMatch({required this.path, required this.line, required this.preview});
+
+  factory FsSearchMatch.fromJson(Map<String, dynamic> json) => FsSearchMatch(
+        path: json['path'] as String,
+        line: json['line'] as int,
+        preview: json['preview'] as String,
+      );
+}
+
+class FsSearchResult {
+  final List<FsSearchMatch> matches;
+  final bool partial;
+
+  const FsSearchResult({required this.matches, required this.partial});
+
+  factory FsSearchResult.fromJson(Map<String, dynamic> json) => FsSearchResult(
+        matches: (json['matches'] as List).cast<Map<String, dynamic>>().map(FsSearchMatch.fromJson).toList(),
+        partial: json['partial'] == true,
+      );
+}
+
 class FsChunk {
   final String path, version, data;
   final int size, offset;

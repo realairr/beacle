@@ -306,6 +306,14 @@ class _FakeApi extends ApiClient {
     }
     if (p == '/api/alerts') return _alerts;
     if (p == '/api/plugins') return _plugins;
+    if (p.startsWith('/api/plugins/catalog')) {
+      return {'ref': 'main', 'plugins': [
+        {'id': 'kuma', 'name': 'Uptime Kuma', 'version': '1.0.0', 'description': 'Your Uptime Kuma\'s monitors in Beacle: a tab with each one\'s state and response time, alerts while one is down. Set up on its own screen: address, API key or status page, which monitors.'},
+        {'id': 'uptime', 'name': 'Uptime', 'version': '1.1.1', 'description': 'Web pages checked from this computer, with response times, a switch to pause each and an alert when one stays down.'},
+        {'id': 'temp', 'name': 'Temp', 'version': '1.1.1', 'description': 'Temperatures in one tab: this computer (LibreHardwareMonitor), a board on your LAN and every server\'s CPU and GPU sensors.'},
+        {'id': 'neofetch', 'name': 'Neofetch share', 'version': '1.0.0', 'description': 'Demo of the install dialog\'s red warning: shows neofetch on every server\'s page and can post it to a made-up address on your LAN.'},
+      ]};
+    }
     if (p == '/api/vps') return _fleet;
     if (p == '/api/health') return {'ok': true};
     if (p == '/api/ssh/hosts') {

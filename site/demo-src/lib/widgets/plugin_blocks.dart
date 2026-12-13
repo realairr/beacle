@@ -374,7 +374,10 @@ class PluginBlocks extends StatelessWidget {
   static final Map<String, Future<void>> _queue = {};
 
   Future<void> _run(BuildContext context, String action, Map<String, dynamic> args) {
-    final next = (_queue[render.plugin] ?? Future.value()).then((_) => _send(context, action, args));
+    final next = (_queue[render.plugin] ?? Future.value()).then((_) {
+      if (!context.mounted) return Future.value();
+      return _send(context, action, args);
+    });
     _queue[render.plugin] = next.catchError((_) {});
     return next;
   }

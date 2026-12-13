@@ -293,17 +293,17 @@ class ServicesScreenState extends State<ServicesScreen> {
     if (tab != 4) {
       _nohupTimer?.cancel();
       _nohupTimer = null;
-    } else if (_nohupTimer == null) {
+    } else {
       // Slower than processes: a detached job either runs or it does not, and
       // this is one round trip per server in the fleet.
-      _nohupTimer = Timer.periodic(const Duration(seconds: 15), (_) => _loadNohup());
+      _nohupTimer ??= Timer.periodic(const Duration(seconds: 15), (_) => _loadNohup());
     }
 
     if (tab != 5) {
       _logTimer?.cancel();
       _logTimer = null;
-    } else if (_logTimer == null) {
-      _logTimer = Timer.periodic(const Duration(seconds: 5), (_) => _loadLogs(silent: true));
+    } else {
+      _logTimer ??= Timer.periodic(const Duration(seconds: 5), (_) => _loadLogs(silent: true));
     }
   }
 

@@ -41,6 +41,17 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script>
+    // Embedded in the landing page: tell it when the app has drawn, and let the
+    // mouse wheel scroll the page until the visitor clicks inside the app.
+    if (parent !== window) {
+      let used = false;
+      addEventListener('flutter-first-frame', () => parent.postMessage('beacle-demo-ready', location.origin));
+      addEventListener('pointerdown', () => { used = true; }, true);
+      document.documentElement.addEventListener('mouseleave', () => { used = false; });
+      addEventListener('wheel', e => { if (!used) e.stopImmediatePropagation(); }, { capture: true, passive: true });
+    }
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

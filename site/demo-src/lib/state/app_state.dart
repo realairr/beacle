@@ -14,10 +14,12 @@ import '../theme.dart';
 import '../tray.dart';
 import '../update/app_updater.dart';
 import '../user_config.dart';
+import 'shell_command_history.dart';
 
 /// Central reactive state: VPS registry, live snapshots, alerts, links.
 class AppState extends ChangeNotifier {
   final ApiClient api = ApiClient(backendUrl);
+  late final ShellCommandHistory shellCommandHistory = ShellCommandHistory();
 
   List<Vps> vpsList = [];
   final Map<String, VpsSnapshot> snapshots = {};
@@ -340,13 +342,15 @@ class AppState extends ChangeNotifier {
   }
 
   void bumpActivity() {
+    var changed = false;
     if (uiPowerMode != 'active') {
       uiPowerMode = 'active';
       unawaited(_applyPowerMode());
       unawaited(refreshAll());
+      changed = true;
     }
     _scheduleIdleTimer();
-    notifyListeners();
+    if (changed) notifyListeners();
   }
 
   void enterEcoMode() {

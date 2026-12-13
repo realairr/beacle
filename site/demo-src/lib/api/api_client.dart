@@ -69,7 +69,8 @@ class ApiClient {
   }
 
   Future<dynamic> get(String path) => _req('GET', path);
-  Future<dynamic> post(String path, {Object? body}) => _req('POST', path, body: body);
+  Future<dynamic> post(String path, {Object? body, Duration? timeout}) =>
+      _req('POST', path, body: body, timeout: timeout);
   Future<dynamic> put(String path, {Object? body}) => _req('PUT', path, body: body);
   Future<dynamic> delete(String path) => _req('DELETE', path);
   Future<dynamic> patch(String path, {Object? body}) => _req('PATCH', path, body: body);
@@ -187,6 +188,14 @@ class ApiClient {
   Future<void> deleteLink(String id) => delete('/api/links/$id');
 
   String _a(String vpsId, String rest) => '/api/vps/$vpsId/agent/$rest';
+
+  Future<ShellCommandStatus> startShellCommand(String vpsId, String id, String command) async =>
+      ShellCommandStatus.fromJson(await _req('POST', _a(vpsId, 'system/command/$id'),
+          body: {'command': command}, timeout: const Duration(seconds: 12)) as Map<String, dynamic>);
+
+  Future<ShellCommandStatus> shellCommandStatus(String vpsId, String id) async =>
+      ShellCommandStatus.fromJson(await _req('GET', _a(vpsId, 'system/command/$id'),
+          timeout: const Duration(seconds: 12)) as Map<String, dynamic>);
 
   Future<List<ProcessInfo>> processes(String vpsId) async =>
       ((await get(_a(vpsId, 'system/processes'))) as List? ?? [])
@@ -418,6 +427,11 @@ class ApiClient {
       FsListing.fromJson(await get(
           _a(vpsId, 'fs/dir?path=${Uri.encodeQueryComponent(path)}${hidden ? '&hidden=1' : ''}')));
 
+  Future<FsSearchResult> fsSearch(String vpsId, String path, String query, {bool hidden = false}) async {
+    final params = Uri(queryParameters: {'path': path, 'q': query, if (hidden) 'hidden': '1'}).query;
+    return FsSearchResult.fromJson(await get(_a(vpsId, 'fs/search?$params')));
+  }
+
   Future<FsChunk> fsRead(String vpsId, String path, {int offset = 0, int limit = 1 << 20}) async =>
       FsChunk.fromJson(await _req('GET',
           _a(vpsId, 'fs/read?path=${Uri.encodeQueryComponent(path)}&offset=$offset&limit=$limit'),
@@ -483,12 +497,15 @@ class ApiClient {
   /// [tag] pins a specific GitHub release (Settings version picker);
   /// null = the panel's default rolling release.
   Future<String> agentUpdate(String vpsId, {String? tag}) async =>
-      ((await post(_a(vpsId, 'update'), body: tag == null ? const {} : {'tag': tag})) as Map)['result']
+      ((await post(_a(vpsId, 'update'),
+              body: tag == null ? const {} : {'tag': tag},
+              // Agent pobiera binarke z GitHuba i sie restartuje - 20 s nie wystarcza.
+              timeout: const Duration(minutes: 5))) as Map)['result']
           as String? ??
       '';
 
   Future<String> agentRollback(String vpsId) async =>
-      ((await post(_a(vpsId, 'rollback'))) as Map)['result'] as String? ?? '';
+      ((await post(_a(vpsId, 'rollback'), timeout: const Duration(minutes: 5))) as Map)['result'] as String? ?? '';
 
   Future<void> setPowerMode(String mode) =>
       post('/api/ui/power-mode', body: {'mode': mode});

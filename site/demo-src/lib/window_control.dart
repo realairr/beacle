@@ -12,4 +12,5 @@ class WindowControl {
   static Future<void> focus() async {}
   static void allowForeground(int pid) {}
   static Future<void> setTitle(String title) async {}
+  static Future<bool> focusProcess(int pid) async => false;
 }

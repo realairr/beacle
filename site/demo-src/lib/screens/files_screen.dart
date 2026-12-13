@@ -14,6 +14,7 @@ import '../theme.dart';
 import '../user_config.dart';
 import '../widgets/common.dart';
 import '../widgets/file_editor.dart';
+import '../widgets/file_search_dialog.dart';
 import '../widgets/upload_dialog.dart';
 
 /// Upload chunk size. Base64 inflates it by a third and the whole thing rides
@@ -332,6 +333,20 @@ class _FilesScreenState extends State<FilesScreen> {
     if (await showFileEditor(context, vpsId: vpsId, path: e.path)) await _reload();
   }
 
+  Future<void> _searchContents(String vpsId, String dir) async {
+    context.read<AppState>().bumpActivity();
+    final match = await showDialog<FsSearchMatch>(
+      context: context,
+      builder: (_) => FileSearchDialog(
+        api: _api, vpsId: vpsId, path: dir, initialQuery: filter, hidden: showHidden,
+      ),
+    );
+    if (!mounted || match == null) return;
+    if (await showFileEditor(context, vpsId: vpsId, path: match.path, line: match.line) && mounted) {
+      await _reload();
+    }
+  }
+
   Future<void> _download(String vpsId, FsEntry e) async {
     if (transfer != null) return;
     final String? dest;
@@ -474,9 +489,11 @@ class _FilesScreenState extends State<FilesScreen> {
     final online = vps.online && !state.isReportStale(vps);
     final l = _listingVps == vps.id ? listing : null;
     final dir = l?.path ?? '/';
+    final nameFilter = filter.toLowerCase();
     final shown = (l?.entries ?? const <FsEntry>[])
-        .where((e) => filter.isEmpty || e.name.toLowerCase().contains(filter))
+        .where((e) => nameFilter.isEmpty || e.name.toLowerCase().contains(nameFilter))
         .toList();
+    final searchContents = online && l != null && !loading ? () => _searchContents(vps.id, dir) : null;
 
     return Column(
       children: [
@@ -484,18 +501,58 @@ class _FilesScreenState extends State<FilesScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             children: [
-              DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: vps.id,
-                  dropdownColor: BeacleColors.surfaceHi,
-                  style: TextStyle(fontSize: 13, color: BeacleColors.text),
-                  items: [
-                    for (final v in hosts)
-                      DropdownMenuItem(
-                          value: v.id,
-                          child: Row(children: [StatusDot(v.status, size: 7), const SizedBox(width: 8), Text(v.name)]))
-                  ],
-                  onChanged: (v) => setState(() => selectedId = v),
+              // A PopupMenuButton, not a DropdownButton: the dropdown builds
+              // its items twice (a measuring pass, then the real menu in a
+              // scrollable) and repaints them through its 300 ms grow
+              // animation, which read as the VPS list lagging its way out.
+              // The popup builds its items once, animates in half the time,
+              // and its items carry plain dots — no blurred shadow to
+              // re-raster on every animation frame.
+              PopupMenuButton<String>(
+                initialValue: vps.id,
+                tooltip: '',
+                color: BeacleColors.surfaceHi,
+                elevation: 4,
+                popUpAnimationStyle: const AnimationStyle(
+                    duration: Duration(milliseconds: 150),
+                    curve: Curves.easeOut),
+                onSelected: (v) => setState(() => selectedId = v),
+                itemBuilder: (_) => [
+                  for (final h in hosts)
+                    PopupMenuItem(
+                      value: h.id,
+                      height: 38,
+                      child: Row(children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: BeacleColors.statusColor(h.status)),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(h.name,
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: BeacleColors.text,
+                                fontWeight: h.id == vps.id
+                                    ? FontWeight.w600
+                                    : FontWeight.w400)),
+                      ]),
+                    ),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 6, vertical: 8),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    StatusDot(vps.status, size: 7),
+                    const SizedBox(width: 8),
+                    Text(vps.name,
+                        style: TextStyle(
+                            fontSize: 13, color: BeacleColors.text)),
+                    Icon(Icons.arrow_drop_down,
+                        size: 18, color: BeacleColors.textDim),
+                  ]),
                 ),
               ),
               const SizedBox(width: 12),
@@ -512,8 +569,15 @@ class _FilesScreenState extends State<FilesScreen> {
                 width: 180,
                 child: TextField(
                   decoration: InputDecoration(
-                      hintText: context.l.t('fsFilterHint'), prefixIcon: const Icon(Icons.search, size: 16)),
-                  onChanged: (v) => setState(() => filter = v.toLowerCase()),
+                    hintText: context.l.t('fsFilterHint'),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.search, size: 16),
+                      tooltip: context.l.t('fsSearchContents'),
+                      onPressed: searchContents,
+                    ),
+                  ),
+                  onChanged: (v) => setState(() => filter = v),
+                  onSubmitted: (_) => searchContents?.call(),
                 ),
               ),
               const SizedBox(width: 8),

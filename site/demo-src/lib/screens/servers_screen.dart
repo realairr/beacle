@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
@@ -31,6 +32,21 @@ class ServersScreenState extends State<ServersScreen> {
   /// Lowercased tag filter for the sidebar list; null shows everything.
   String? tagFilter;
 
+  /// While Ctrl is held, wheel over this tab belongs to chart zoom alone:
+  /// a Ctrl+wheel that misses a chart must not fling the page up or down.
+  /// Both panes lock their scrolling (NeverScrollableScrollPhysics) for
+  /// as long as Ctrl stays down; the chart's own Ctrl+wheel claim is
+  /// deeper in the hit path and is unaffected.
+  bool _ctrlHeld = false;
+
+  bool _trackCtrl(KeyEvent event) {
+    final pressed = HardwareKeyboard.instance.isControlPressed;
+    if (pressed != _ctrlHeld && mounted) {
+      setState(() => _ctrlHeld = pressed);
+    }
+    return false;
+  }
+
   void selectVps(String id) {
     context.read<AppState>().bumpActivity();
     setState(() => selectedId = id);
@@ -40,6 +56,14 @@ class ServersScreenState extends State<ServersScreen> {
   void initState() {
     super.initState();
     selectedId = widget.initialVpsId;
+    _ctrlHeld = HardwareKeyboard.instance.isControlPressed;
+    HardwareKeyboard.instance.addHandler(_trackCtrl);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_trackCtrl);
+    super.dispose();
   }
 
   @override
@@ -53,6 +77,9 @@ class ServersScreenState extends State<ServersScreen> {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    // Self-heal a missed Ctrl key-up (e.g. released while unfocused):
+    // snapshot rebuilds pass through here regularly.
+    _ctrlHeld = HardwareKeyboard.instance.isControlPressed;
     if (state.vpsList.isEmpty) {
       return Center(child: Text(context.l.t('srvNoVps'), style: TextStyle(color: BeacleColors.textDim)));
     }
@@ -117,6 +144,7 @@ class ServersScreenState extends State<ServersScreen> {
                   slot: 'servers.column',
                   builder: (context, columns, reload) => SmoothListView(
                   padding: const EdgeInsets.all(8),
+                  physics: _ctrlHeld ? const NeverScrollableScrollPhysics() : null,
                   children: [
                     for (final v in shown)
                       HoverRow(
@@ -178,7 +206,7 @@ class ServersScreenState extends State<ServersScreen> {
         const VerticalDivider(width: 1),
         Expanded(
           child: showDetail
-              ? _ServerStats(vps: vps, snap: snap)
+              ? _ServerStats(vps: vps, snap: snap, scrollLocked: _ctrlHeld)
               : _PendingView(vps: vps, state: state, stale: state.isReportStale(vps)),
         ),
       ],
@@ -268,7 +296,12 @@ class _PendingView extends StatelessWidget {
 class _ServerStats extends StatelessWidget {
   final Vps vps;
   final VpsSnapshot snap;
-  const _ServerStats({required this.vps, required this.snap});
+
+  /// True while Ctrl is held: the page must not scroll under a Ctrl+wheel
+  /// aimed at a chart (see _ctrlHeld in ServersScreenState).
+  final bool scrollLocked;
+  const _ServerStats(
+      {required this.vps, required this.snap, this.scrollLocked = false});
 
   @override
   Widget build(BuildContext context) {
@@ -279,6 +312,7 @@ class _ServerStats extends StatelessWidget {
     bool shown(String id) => !hidden.contains(id);
     return SmoothListView(
       padding: const EdgeInsets.all(16),
+      physics: scrollLocked ? const NeverScrollableScrollPhysics() : null,
       children: [
         // A Wrap, not a Row: six buttons do not fit next to the name in a
         // normal-sized window, and a Row just cut the last ones off.
