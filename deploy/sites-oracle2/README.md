@@ -47,11 +47,7 @@ sudo systemctl enable --now caddy
 
 ## Publish site files
 
-```bash
-./deploy/sites-oracle2/sync-beacle-site.sh oracle2
-```
-
-Rebuild the Flutter demo per `site/README.md` when `site/demo/` changes.
+The site source and its sync script moved to the private `realairr-site` repo (`beacle/`).
 
 ## SSH config
 
@@ -60,5 +56,4 @@ Local alias `oracle2` in `~/.ssh/config` must use the current public IP
 
 ## GitHub Pages redirect
 
-`site/publish-gh-pages-redirect.ps1` — when redirect HTML changes, then
-`git push origin gh-pages`.
+See `publish-gh-pages-redirect.ps1` in the private `realairr-site` repo (`beacle/`).
