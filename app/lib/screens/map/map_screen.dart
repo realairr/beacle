@@ -370,36 +370,48 @@ class _MapScreenState extends State<MapScreen>
     _animateCamera(_Camera.fitWorld(size));
   }
 
-  /// Whether a hand-moved camera still frames [def] well enough for its
-  /// rail row to stay lit: at least as deep as the fit framing and with
-  /// the viewport centre still over the continent. Zooming out past the
-  /// fit or panning the centre off the continent hands the camera to the
-  /// user, so the stale rail click has to go instead of lighting a
-  /// continent the map no longer shows. Zooming or panning inside the
-  /// continent keeps the row lit.
-  bool _cameraStillFrames(_ContinentDef def, _Camera cam, Size viewport) {
-    if (cam.scale < _Camera.fitRect(viewport, def.worldRect).scale) {
-      return false;
-    }
+  /// The continent a hand-moved camera is framing, or null. A continent
+  /// qualifies when the camera is at least as deep as its fit framing and the
+  /// viewport centre lies inside its rect shrunk by 10% per side. The raw
+  /// rects are generous (Europe reaches down to Tunisia's latitude), so a
+  /// view that was already mostly Africa still counted as "inside" Europe and
+  /// the stale rail row stayed lit. Of several qualifying continents the one
+  /// whose rect centre is nearest wins, so the rail follows the map.
+  String? _framingContinent(_Camera cam, Size viewport) {
+    if (viewport.isEmpty) return null;
     final centre =
         (Offset(viewport.width / 2, viewport.height / 2) - cam.origin) /
             cam.scale;
-    return def.worldRect.contains(centre);
+    String? best;
+    var bestDist = double.infinity;
+    for (final def in _continents) {
+      final r = def.worldRect;
+      if (cam.scale < _Camera.fitRect(viewport, r).scale) continue;
+      final insetX = r.width * 0.1;
+      final insetY = r.height * 0.1;
+      final inner = Rect.fromLTRB(
+          r.left + insetX, r.top + insetY, r.right - insetX, r.bottom - insetY);
+      if (!inner.contains(centre)) continue;
+      final d = (centre - r.center).distance;
+      if (d < bestDist) {
+        bestDist = d;
+        best = def.name;
+      }
+    }
+    return best;
   }
 
   /// Instant (unanimated) camera set for wheel/pinch/drag. [anchorWorld] is
   /// the world point that must stay under [focal] at the new scale. A
-  /// manual move that leaves the selected continent's framing clears the
-  /// rail selection (the camera itself stays where the user put it).
+  /// manual move re-selects the rail row for the continent now framed
+  /// (the camera itself stays where the user put it).
   void _setCameraInstant(_Camera cam, {Size? viewport}) {
     setState(() {
       _freeCam = true;
-      if (viewport != null && selectedContinent != null) {
-        final def =
-            _continents.firstWhere((c) => c.name == selectedContinent);
-        if (!_cameraStillFrames(def, cam, viewport)) {
-          selectedContinent = null;
-        }
+      if (viewport != null) {
+        // A manual move hands the rail selection to whatever continent the
+        // camera now frames (or none), so it never lags behind the map.
+        selectedContinent = _framingContinent(cam, viewport);
       }
       _camFrom = cam;
       _camTo = cam;
