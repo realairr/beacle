@@ -41,6 +41,7 @@ func NewProxyManager(cfg *Config) *ProxyManager {
 			newNPMAdapter(cfg),
 			&targetAdapter{provider: "traefik", dir: "/etc/traefik"},
 			&targetAdapter{provider: "haproxy", dir: "/etc/haproxy"},
+			&targetAdapter{provider: "envoy", dir: "/etc/envoy"},
 		},
 		certs: newCertChecker(),
 	}

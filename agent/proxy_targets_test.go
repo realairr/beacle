@@ -15,12 +15,16 @@ func TestProxyTargetPatch(t *testing.T) {
 	}{
 		{"haproxy", "backend api\n server s1 api:8080 check weight 5 # keep\n server s2 other:80 check\n", "api:8080", "new:80"},
 		{"traefik", "http:\n  services:\n    api:\n      loadBalancer:\n        servers:\n          - url: 'https://api:8080' # keep\n", "https://api:8080", "http://new:80"},
+		{"envoy", "static_resources:\n  clusters:\n  - name: api\n    load_assignment:\n      endpoints:\n      - lb_endpoints:\n        - endpoint:\n            address:\n              socket_address: { port_value: 8080, address: api } # keep\n", "api:8080", "new:80"},
 	} {
 		ts, err := parseTargets(tc.provider, tc.src)
 		if err != nil || len(ts) == 0 || ts[0].value != tc.before {
 			t.Fatalf("%s %v %v", tc.provider, ts, err)
 		}
 		want := strings.Replace(tc.src, tc.before, tc.after, 1)
+		if tc.provider == "envoy" {
+			want = strings.Replace(tc.src, "8080, address: api", "80, address: new", 1)
+		}
 		if got := ts[0].patch(tc.src, tc.after); got != want {
 			t.Fatal(got)
 		}

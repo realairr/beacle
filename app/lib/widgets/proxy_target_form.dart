@@ -106,6 +106,7 @@ class _ProxyTargetFormState extends State<ProxyTargetForm> {
         : switch (site.provider) {
             'traefik' => 'loadBalancer · URL',
             'haproxy' => 'server · host:port',
+            'envoy' => 'socket_address · host:port',
             _ => context.l.t('psfForward')
           };
     return AlertDialog(

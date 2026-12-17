@@ -36,6 +36,7 @@ func (a *targetAdapter) paths() []string {
 	patterns := map[string][]string{
 		"haproxy": {"haproxy.cfg"},
 		"traefik": {"dynamic.yml", "dynamic.yaml", "dynamic/*.yml", "dynamic/*.yaml", "conf.d/*.yml", "conf.d/*.yaml"},
+		"envoy":   {"envoy.yaml", "envoy.yml"},
 	}
 	for _, p := range patterns[string(a.provider)] {
 		files, _ := filepath.Glob(filepath.Join(a.dir, p))
@@ -176,7 +177,28 @@ func parseTargets(provider shared.ProxyProviderKind, src string) ([]target, erro
 				}
 			}
 		}
-
+	} else {
+		for _, cluster := range items(child(root, "static_resources", "clusters")) {
+			name := child(cluster, "name")
+			if name == nil {
+				continue
+			}
+			for _, group := range items(child(cluster, "load_assignment", "endpoints")) {
+				for _, lb := range items(child(group, "lb_endpoints")) {
+					sock := child(lb, "endpoint", "address", "socket_address")
+					addr, port := child(sock, "address"), child(sock, "port_value")
+					s, e, ok := scalarRange(src, starts, addr)
+					ps, pe, pok := scalarRange(src, starts, port)
+					if !ok || !pok {
+						continue
+					}
+					v := net.JoinHostPort(addr.Value, port.Value)
+					if validEndpoint(provider, v) {
+						out = append(out, target{name: name.Value, value: v, start: s, end: e, portStart: ps, portEnd: pe})
+					}
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -282,6 +304,8 @@ func (a *targetAdapter) check(path string) error {
 	switch a.provider {
 	case "haproxy":
 		return runProxyTool("haproxy", "-c", "-f", path)
+	case "envoy":
+		return runProxyTool("envoy", "--mode", "validate", "-c", path)
 	default:
 		_, _, err := a.read(path)
 		return err
@@ -337,6 +361,9 @@ func (a *targetAdapter) commit(path, src, next string) error {
 		return err
 	}
 	pattern := ".beacle-*"
+	if a.provider == "envoy" {
+		pattern += ".yaml"
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
 		return err

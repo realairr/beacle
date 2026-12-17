@@ -9,7 +9,7 @@ import '../widgets/common.dart';
 import '../widgets/proxy_site_form.dart';
 import '../widgets/proxy_target_form.dart';
 
-const _providers = {'traefik':'Traefik','haproxy':'HAProxy'};
+const _providers = {'traefik':'Traefik','haproxy':'HAProxy','envoy':'Envoy'};
 
 class ProxyScreen extends StatefulWidget {
   const ProxyScreen({super.key});
@@ -72,7 +72,7 @@ class ProxyScreenState extends State<ProxyScreen> {
                 }),
                 const SizedBox(width: 8),
               ],
-              if (proxy.provider != 'traefik') ...[
+              if (!{'envoy', 'traefik'}.contains(proxy.provider)) ...[
                 SmallButton(context.l.t('pxReload'), icon: Icons.refresh, onPressed: () async {
                   try {
                     state.onUserAction();
