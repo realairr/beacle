@@ -1254,8 +1254,8 @@ class ServicesScreenState extends State<ServicesScreen> {
     );
   }
 
-  /// Cron for one host: root's crontab (editable) plus read-only system
-  /// cron files and systemd timers. The global filter matches commands.
+  /// Cron for one host: personal and system cron entries, plus read-only
+  /// systemd timers. The global filter matches commands.
   Widget _cronList(AppState state, Vps vps) {
     final live = vps.online && !state.isReportStale(vps);
     final c = cron;
@@ -1393,12 +1393,13 @@ class ServicesScreenState extends State<ServicesScreen> {
               color: BeacleColors.textDim,
               onPressed: !live ? null : () => _cronEdit(state, vps, e),
             ),
-            IconButton(
-              icon: const Icon(Icons.delete_outline, size: 17),
-              tooltip: context.l.t('delete'),
-              color: BeacleColors.err,
-              onPressed: !live ? null : () => _cronDelete(state, vps, e),
-            ),
+            if (e.source == 'crontab')
+              IconButton(
+                icon: const Icon(Icons.delete_outline, size: 17),
+                tooltip: context.l.t('delete'),
+                color: BeacleColors.err,
+                onPressed: !live ? null : () => _cronDelete(state, vps, e),
+              ),
           ],
         ]),
       ),

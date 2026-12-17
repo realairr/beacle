@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -20,10 +19,7 @@ import (
 	"beacle/shared"
 )
 
-// Scheduled tasks: root's crontab (read-write), /etc/crontab + /etc/cron.d/*
-// (read-only) and systemd timers (read-only). Only root's own crontab is
-// mutated, through `crontab -`, so package-owned files are never touched.
-
+// Serialize changes to both the personal crontab and system files.
 var cronMu sync.Mutex
 
 var (
@@ -111,7 +107,7 @@ func parseCronLine(line string, withUser bool) (shared.CronEntrySpec, string, bo
 		if len(parts) < 2 {
 			return spec, "", false
 		}
-		tail := strings.Join(parts[1:], " ")
+		tail := strings.TrimSpace(rest[len(parts[0]):])
 		user := ""
 		if withUser {
 			u, cmd, ok := splitCronFields(tail, 1)
@@ -173,7 +169,7 @@ func cronFieldValid(field string, idx int) bool {
 			}
 		}
 		if part == "" || part == "*" {
-			if part == "" && step == "" {
+			if part == "" {
 				return false
 			}
 			continue
@@ -181,6 +177,13 @@ func cronFieldValid(field string, idx int) bool {
 		lo, hi := part, part
 		if i := strings.Index(part, "-"); i >= 0 {
 			lo, hi = part[:i], part[i+1:]
+			if cronNumRe.MatchString(lo) && cronNumRe.MatchString(hi) {
+				left, _ := strconv.Atoi(lo)
+				right, _ := strconv.Atoi(hi)
+				if left > right {
+					return false
+				}
+			}
 		}
 		for _, v := range []string{lo, hi} {
 			if cronNameRe[idx][v] {
@@ -211,14 +214,14 @@ func validateCronSpec(spec shared.CronEntrySpec) error {
 		{"day of week", spec.DayWeek, 4},
 	}
 	for _, f := range fields {
-		if !cronFieldValid(f.val, f.idx) {
+		if strings.ContainsAny(f.val, " \t\r\n\x00") || !cronFieldValid(f.val, f.idx) {
 			return fmt.Errorf("bad %s field %q", f.name, f.val)
 		}
 	}
 	if strings.TrimSpace(spec.Command) == "" {
 		return fmt.Errorf("command is empty")
 	}
-	if strings.Contains(spec.Command, "\n") {
+	if strings.ContainsAny(spec.Command, "\r\n\x00") {
 		return fmt.Errorf("command must be a single line")
 	}
 	return nil
@@ -286,35 +289,9 @@ func (c *linuxCollector) CronState() (shared.CronState, error) {
 
 func readSystemCronFiles() []shared.CronEntry {
 	var out []shared.CronEntry
-	files := []string{"/etc/crontab"}
-	matches, _ := filepath.Glob("/etc/cron.d/*")
-	files = append(files, matches...)
-	for _, f := range files {
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		info, err := os.Stat(f)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		src := f
-		if strings.HasPrefix(f, "/etc/cron.d/") {
-			src = "cron.d/" + filepath.Base(f)
-		} else if f == "/etc/crontab" {
-			src = "crontab-system"
-		}
-		for _, l := range strings.Split(string(raw), "\n") {
-			spec, user, ok := parseCronLine(l, true)
-			if !ok {
-				continue
-			}
-			out = append(out, shared.CronEntry{
-				Source: src,
-				Minute: spec.Minute, Hour: spec.Hour, DayMonth: spec.DayMonth,
-				Month: spec.Month, DayWeek: spec.DayWeek,
-				User: user, Command: spec.Command,
-			})
+	for _, file := range systemCronFiles("/etc") {
+		for _, row := range file.rows {
+			out = append(out, row.entry)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -384,6 +361,11 @@ func (c *linuxCollector) CronCreate(spec shared.CronEntrySpec) (shared.CronEntry
 func (c *linuxCollector) CronUpdate(id string, spec shared.CronEntrySpec) error {
 	if err := validateCronSpec(spec); err != nil {
 		return err
+	}
+	if strings.HasPrefix(id, "system:") {
+		cronMu.Lock()
+		defer cronMu.Unlock()
+		return updateSystemCron("/etc", "/var/backups/beacle-cron", id, spec)
 	}
 	n, ok := parseCronID(id)
 	if !ok {

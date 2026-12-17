@@ -70,7 +70,7 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
 
   bool _fieldOk(String field, int idx) {
     field = field.trim();
-    if (field.isEmpty) return false;
+    if (field.isEmpty || RegExp(r'\s').hasMatch(field)) return false;
     if (field == '*') return true;
     final num = RegExp(r'^[0-9]+$');
     for (final rawPart in field.split(',')) {
@@ -79,7 +79,7 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
       if (part.contains('/')) {
         final step = part.split('/');
         if (step.length != 2 || !num.hasMatch(step[1])) return false;
-        final n = int.parse(step[1]);
+        final n = int.tryParse(step[1]) ?? -1;
         if (n < 1 || n > _bounds[idx][1]) return false;
         part = step[0];
         if (part.isEmpty) return false;
@@ -91,11 +91,12 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
         if (range.length != 2) return false;
         lo = range[0];
         hi = range[1];
+        if ((int.tryParse(lo) ?? 0) > (int.tryParse(hi) ?? 99)) return false;
       }
       for (final v in [lo, hi]) {
         if (_names[idx].contains(v)) continue;
         if (!num.hasMatch(v)) return false;
-        final n = int.parse(v);
+        final n = int.tryParse(v) ?? -1;
         if (n < _bounds[idx][0] || n > _bounds[idx][1]) return false;
       }
     }
@@ -127,12 +128,12 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
     final fields = [_minute, _hour, _dom, _month, _dow];
     for (var i = 0; i < fields.length; i++) {
       if (!_fieldOk(fields[i].text, i)) {
-        setState(() => _error = context.l.t('cronBadField'));
+        setState(() => _error = L.read(context).t('cronBadField'));
         return;
       }
     }
     if (_command.text.trim().isEmpty || _command.text.contains('\n')) {
-      setState(() => _error = context.l.t('cronBadCommand'));
+      setState(() => _error = L.read(context).t('cronBadCommand'));
       return;
     }
     Navigator.pop(
@@ -159,6 +160,8 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
     ];
     final ctrls = [_minute, _hour, _dom, _month, _dow];
     final hint = _humanHint();
+    final entry = widget.existing;
+    final system = entry != null && entry.source != 'crontab';
     return AlertDialog(
       title: Text(
           '${widget.existing == null ? context.l.t('cronNew') : context.l.t('cronEdit')} · ${widget.vpsName}'),
@@ -168,6 +171,16 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (system) ...[
+              Text(
+                "${entry.source == 'crontab-system' ? '/etc/crontab' : '/etc/${entry.source}'}  ·  ${entry.user}",
+                style: const TextStyle(fontFamily: 'Consolas', fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Text(context.l.t('cronSystemNote'),
+                  style: TextStyle(fontSize: 11, height: 1.4, color: BeacleColors.textDim)),
+              const SizedBox(height: 16),
+            ],
             Row(
               children: [
                 for (var i = 0; i < 5; i++) ...[
@@ -208,6 +221,10 @@ class _CronEditorDialogState extends State<_CronEditorDialog> {
             const SizedBox(height: 4),
             TextField(
               controller: _command,
+              maxLines: system ? 4 : 1,
+              minLines: 1,
+              keyboardType: TextInputType.text,
+              textInputAction: TextInputAction.done,
               decoration: InputDecoration(
                 hintText: '/opt/beacle/backup.sh >> /var/log/backup.log 2>&1',
                 isDense: true,

@@ -375,18 +375,17 @@ type OSUpdateJob struct {
 	Output    string `json:"output,omitempty"` // tail of the run
 }
 
-// CronEntry is one scheduled job. Entries with Source == "crontab" live in
-// root's crontab and are editable; "cron.d/<file>" and "/etc/crontab" rows
-// are shown read-only so foreign tooling (certbot, apt) is never clobbered.
+// CronEntry uses an ordinal for personal entries and a revision-bound ID for
+// system rows. Only personal entries can be removed.
 type CronEntry struct {
-	ID       string `json:"id"` // "crontab:<n>" ordinal, stable until next mutation
+	ID       string `json:"id"`
 	Source   string `json:"source"`
 	Minute   string `json:"minute"`
 	Hour     string `json:"hour"`
 	DayMonth string `json:"day_month"`
 	Month    string `json:"month"`
 	DayWeek  string `json:"day_week"`
-	User     string `json:"user,omitempty"` // cron.d rows only
+	User     string `json:"user,omitempty"` // system files only
 	Command  string `json:"command"`
 	Editable bool   `json:"editable"`
 }
