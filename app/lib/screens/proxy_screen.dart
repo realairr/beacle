@@ -9,7 +9,7 @@ import '../widgets/common.dart';
 import '../widgets/proxy_site_form.dart';
 import '../widgets/proxy_target_form.dart';
 
-const _providers = {'traefik':'Traefik'};
+const _providers = {'traefik':'Traefik','haproxy':'HAProxy'};
 
 class ProxyScreen extends StatefulWidget {
   const ProxyScreen({super.key});

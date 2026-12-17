@@ -13,6 +13,7 @@ func TestProxyTargetPatch(t *testing.T) {
 		provider           shared.ProxyProviderKind
 		src, before, after string
 	}{
+		{"haproxy", "backend api\n server s1 api:8080 check weight 5 # keep\n server s2 other:80 check\n", "api:8080", "new:80"},
 		{"traefik", "http:\n  services:\n    api:\n      loadBalancer:\n        servers:\n          - url: 'https://api:8080' # keep\n", "https://api:8080", "http://new:80"},
 	} {
 		ts, err := parseTargets(tc.provider, tc.src)

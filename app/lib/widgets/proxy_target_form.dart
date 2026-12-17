@@ -105,6 +105,7 @@ class _ProxyTargetFormState extends State<ProxyTargetForm> {
         ? 'root · ${context.l.t('pxStaticFiles')}'
         : switch (site.provider) {
             'traefik' => 'loadBalancer · URL',
+            'haproxy' => 'server · host:port',
             _ => context.l.t('psfForward')
           };
     return AlertDialog(

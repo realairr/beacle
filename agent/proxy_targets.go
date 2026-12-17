@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"beacle/shared"
@@ -32,6 +34,7 @@ func (a *targetAdapter) Kind() shared.ProxyProviderKind { return a.provider }
 func (a *targetAdapter) paths() []string {
 	var paths []string
 	patterns := map[string][]string{
+		"haproxy": {"haproxy.cfg"},
 		"traefik": {"dynamic.yml", "dynamic.yaml", "dynamic/*.yml", "dynamic/*.yaml", "conf.d/*.yml", "conf.d/*.yaml"},
 	}
 	for _, p := range patterns[string(a.provider)] {
@@ -64,6 +67,36 @@ type target struct {
 	name, value        string
 	start, end         int
 	portStart, portEnd int
+}
+
+var serverLine = regexp.MustCompile("^[ \\t]*server[ \\t]+([^ \\t]+)[ \\t]+([^ \\t\\r#]+)")
+
+func parseServers(src string) []target {
+	var out []target
+	section := ""
+	offset := 0
+	for _, line := range strings.SplitAfter(src, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			switch fields[0] {
+			case "backend", "listen":
+				if len(fields) > 1 {
+					section = fields[1]
+				}
+			case "frontend", "global", "defaults", "peers", "resolvers", "userlist", "program", "mailers", "cache", "ring", "log-forward", "http-errors":
+				section = ""
+			case "server":
+				if m := serverLine.FindStringSubmatchIndex(line); section != "" && m != nil {
+					v := line[m[4]:m[5]]
+					if validEndpoint("haproxy", v) {
+						out = append(out, target{name: section + " / " + fields[1], value: v, start: offset + m[4], end: offset + m[5]})
+					}
+				}
+			}
+		}
+		offset += len(line)
+	}
+	return out
 }
 
 func child(n *yaml.Node, keys ...string) *yaml.Node {
@@ -112,6 +145,9 @@ func scalarRange(src string, starts []int, n *yaml.Node) (int, int, bool) {
 }
 
 func parseTargets(provider shared.ProxyProviderKind, src string) ([]target, error) {
+	if provider == "haproxy" {
+		return parseServers(src), nil
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
 		return nil, errors.New("invalid proxy YAML")
@@ -229,8 +265,28 @@ func (a *targetAdapter) UpdateSiteRaw(string, string) (shared.ProxySite, error) 
 	return shared.ProxySite{}, errEndpointsOnly
 }
 
-func (a *targetAdapter) Reload() error           { return errors.New("reload unavailable") }
-func (a *targetAdapter) check(path string) error { _, _, err := a.read(path); return err }
+func runProxyTool(name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Run()
+}
+
+func (a *targetAdapter) Reload() error {
+	if a.provider != "haproxy" {
+		return errors.New("reload unavailable")
+	}
+	return runProxyTool("systemctl", "reload", "haproxy")
+}
+
+func (a *targetAdapter) check(path string) error {
+	switch a.provider {
+	case "haproxy":
+		return runProxyTool("haproxy", "-c", "-f", path)
+	default:
+		_, _, err := a.read(path)
+		return err
+	}
+}
 
 func (a *targetAdapter) Validate() shared.ProxyValidateResult {
 	paths := a.paths()
