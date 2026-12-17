@@ -10,6 +10,7 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../update/app_updater.dart';
 import 'common.dart';
+import 'wg_port_field.dart';
 
 /// Opens the Tailscale → WireGuard switch as a dialog, with [preselect]
 /// ticked if it can be switched.
@@ -45,6 +46,7 @@ enum _Step { idle, switching, waiting, done, failed }
 class _Row {
   _Step step = _Step.idle;
   bool selected = false;
+  String port = '';
   ConnectivityProbe? probe;
   bool probing = false;
   String? error;
@@ -143,7 +145,7 @@ class _WireGuardSwitchPanelState extends State<WireGuardSwitchPanel> {
       for (final v in _servers(state))
         if (_row(v.id).selected && _row(v.id).step != _Step.done) v.id,
     ];
-    if (ids.isEmpty) return;
+    if (ids.isEmpty || ids.any((id) => parseWgPort(_row(id).port) == null)) return;
     setState(() => _running = true);
     // One at a time: each switch rekeys the panel's tunnel device.
     for (final id in ids) {
@@ -164,7 +166,7 @@ class _WireGuardSwitchPanelState extends State<WireGuardSwitchPanel> {
       r.command = null;
     });
     try {
-      final res = await state.api.migrateWireGuard(id, publicIp: v.publicIp);
+      final res = await state.api.migrateWireGuard(id, publicIp: v.publicIp, wgPort: parseWgPort(r.port)!);
       if (!mounted) return;
       if (res['pushed'] != true) {
         // The agent did not take the switch over its connection; the
@@ -190,7 +192,7 @@ class _WireGuardSwitchPanelState extends State<WireGuardSwitchPanel> {
         if (!mounted) return;
         setState(() {
           r.step = _Step.failed;
-          r.error = L.read(context).t('wgRowTimeout');
+          r.error = L.read(context).f('wgRowTimeout', {'port': effectiveWgPort(r.port)});
         });
         await state.refreshAll();
         return;
@@ -231,6 +233,9 @@ class _WireGuardSwitchPanelState extends State<WireGuardSwitchPanel> {
     final l = context.l;
     final selected = servers.where((v) => _row(v.id).selected && _row(v.id).step != _Step.done).length;
 
+    final invalidPort = servers.map((v) => _row(v.id)).any(
+        (r) => r.selected && r.step != _Step.done && parseWgPort(r.port) == null);
+
     final intro = Text(l.t('wgSwitchIntro'),
         style: TextStyle(fontSize: 12, color: BeacleColors.textDim, height: 1.45));
     if (servers.isEmpty) {
@@ -260,7 +265,7 @@ class _WireGuardSwitchPanelState extends State<WireGuardSwitchPanel> {
           ),
           const SizedBox(width: 12),
           FilledButton.icon(
-            onPressed: _running || selected == 0 ? null : _switchSelected,
+            onPressed: _running || invalidPort || selected == 0 ? null : _switchSelected,
             icon: _running
                 ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.swap_horiz, size: 16),
@@ -335,6 +340,16 @@ class _WireGuardSwitchPanelState extends State<WireGuardSwitchPanel> {
             ]),
           ),
         ]),
+        if (r.selected && r.step != _Step.done)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(40, 10, 8, 6),
+            child: WgPortField(
+              key: ValueKey(v.id),
+              value: r.port,
+              enabled: !_running,
+              onChanged: (value) => setState(() => r.port = value),
+            ),
+          ),
         if (r.command != null && r.command!.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 0, 4),

@@ -10,6 +10,7 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'wg_port_field.dart';
 
 Widget tailscaleRequirementBanner() => Container(
       width: double.infinity,
@@ -43,6 +44,7 @@ class _AddServerDialog extends StatefulWidget {
 class _AddServerDialogState extends State<_AddServerDialog> {
   final _name = TextEditingController();
   final _host = TextEditingController();
+  String _port = '';
 
   // WireGuard is the default. Tailscale shows the same one command plus the
   // tailnet devices that are not added as a server yet.
@@ -71,6 +73,8 @@ class _AddServerDialogState extends State<_AddServerDialog> {
   }
 
   Future<void> _createWireGuard() async {
+    final port = parseWgPort(_port);
+    if (_busy || port == null) return;
     final host = _host.text.trim();
     if (host.isEmpty) {
       setState(() => _error = context.l.t('addServerHostHint'));
@@ -88,6 +92,7 @@ class _AddServerDialogState extends State<_AddServerDialog> {
         name: name,
         transport: 'wireguard',
         publicIp: host,
+        wgPort: port,
       );
       final cmd = await state.api.wireGuardInstallCommand(vps.id);
       if (!mounted) return;
@@ -231,7 +236,7 @@ class _AddServerDialogState extends State<_AddServerDialog> {
           border: Border.all(color: BeacleColors.border),
         ),
         child: Text(
-          context.l.t('wgOpenPortNote'),
+          context.l.f('wgOpenPortNote', {'port': effectiveWgPort(_port)}),
           style: TextStyle(fontSize: 11, color: BeacleColors.textDim, height: 1.45),
         ),
       );
@@ -253,7 +258,7 @@ class _AddServerDialogState extends State<_AddServerDialog> {
               const SizedBox(height: 12),
               if (!_useTailscale) ...[
                 if (_created == null) ...[
-                  Text(l.t('methodWgDetail'),
+                  Text(l.f('methodWgDetail', {'port': effectiveWgPort(_port)}),
                       style: TextStyle(fontSize: 11, color: BeacleColors.textDim, height: 1.35)),
                   const SizedBox(height: 10),
                   TextField(
@@ -271,7 +276,14 @@ class _AddServerDialogState extends State<_AddServerDialog> {
                     onSubmitted: (_) => _busy ? null : _createWireGuard(),
                   ),
                   const SizedBox(height: 10),
-                  _portNote(context),
+                  WgPortField(
+                    value: _port,
+                    enabled: !_busy,
+                    onChanged: (value) => setState(() => _port = value),
+                    onSubmit: _createWireGuard,
+                  ),
+                  const SizedBox(height: 10),
+                  if (parseWgPort(_port) != null) _portNote(context),
                 ] else ...[
                   Text(l.t('wgInstallBody'),
                       style: TextStyle(fontSize: 12, color: BeacleColors.textDim, height: 1.45)),
@@ -288,7 +300,7 @@ class _AddServerDialogState extends State<_AddServerDialog> {
                     ]),
                   if (_online) Text(l.t('wgConnected'), style: TextStyle(fontSize: 12, color: BeacleColors.ok)),
                   if (_timedOut)
-                    Text(l.t('wgTimeout'), style: TextStyle(fontSize: 12, color: BeacleColors.err, height: 1.4)),
+                    Text(l.f('wgTimeout', {'port': effectiveWgPort(_port)}), style: TextStyle(fontSize: 12, color: BeacleColors.err, height: 1.4)),
                 ],
               ] else ...[
                 Text(l.t('addTsOneCommand'),
@@ -349,11 +361,7 @@ class _AddServerDialogState extends State<_AddServerDialog> {
         if (!_useTailscale && _created == null)
           SmallButton(l.t('addVps'),
               icon: Icons.add,
-              onPressed: _busy
-                  ? null
-                  : () {
-                      _createWireGuard();
-                    }),
+              onPressed: _busy || parseWgPort(_port) == null ? null : _createWireGuard),
         if (_online) TextButton(onPressed: () => Navigator.pop(context), child: Text(l.t('close'))),
       ],
     );
