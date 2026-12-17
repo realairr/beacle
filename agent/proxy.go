@@ -39,6 +39,7 @@ func NewProxyManager(cfg *Config) *ProxyManager {
 		adapters: []ProxyAdapter{
 			newCaddyAdapter(cfg),
 			newNPMAdapter(cfg),
+			&targetAdapter{provider: "traefik", dir: "/etc/traefik"},
 		},
 		certs: newCertChecker(),
 	}
@@ -47,7 +48,7 @@ func NewProxyManager(cfg *Config) *ProxyManager {
 func (m *ProxyManager) Active() ProxyAdapter {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active != nil && time.Since(m.detectedAt) < 30*time.Second {
+	if time.Since(m.detectedAt) < 30*time.Second {
 		return m.active
 	}
 	m.active = nil
@@ -73,7 +74,7 @@ func (m *ProxyManager) State() shared.ProxyState {
 	return st
 }
 
-var errNoProvider = fmt.Errorf("no reverse proxy provider detected (install Caddy or Nginx Proxy Manager)")
+var errNoProvider = fmt.Errorf("no reverse proxy provider detected")
 
 func (m *ProxyManager) AddSite(req shared.ProxySiteRequest) (shared.ProxySite, error) {
 	a := m.Active()

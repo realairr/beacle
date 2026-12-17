@@ -96,10 +96,17 @@ class _ProxyTargetFormState extends State<ProxyTargetForm> {
     final valid = code
         ? raw.text.trim().isNotEmpty && raw.text != site.rawConfig
         : value != initial &&
-            (field?.valid(value) ?? false);
+            (field?.valid(value) ??
+                (site.provider == 'traefik'
+                    ? RegExp(r'^https?://[a-zA-Z0-9_.:/-]+$').hasMatch(value)
+                    : RegExp(r'^(\[[a-fA-F0-9:]+\]|[\w.-]+):\d+$')
+                        .hasMatch(value)));
     final label = field?.directive == 'root'
         ? 'root · ${context.l.t('pxStaticFiles')}'
-        : context.l.t('psfForward');
+        : switch (site.provider) {
+            'traefik' => 'loadBalancer · URL',
+            _ => context.l.t('psfForward')
+          };
     return AlertDialog(
         title: Text(context.l.f('psfEditTitle', {'domain': site.domain}),
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),

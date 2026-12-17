@@ -9,8 +9,8 @@ import '../widgets/common.dart';
 import '../widgets/proxy_site_form.dart';
 import '../widgets/proxy_target_form.dart';
 
-/// Reverse proxy GUI - shared UI for Caddy and Nginx Proxy Manager.
-/// Site management is a form, never a file editor.
+const _providers = {'traefik':'Traefik'};
+
 class ProxyScreen extends StatefulWidget {
   const ProxyScreen({super.key});
 
@@ -58,29 +58,33 @@ class ProxyScreenState extends State<ProxyScreen> {
               const SizedBox(width: 16),
               _providerBadge(proxy),
               const Spacer(),
-              SmallButton(context.l.t('pxValidate'), icon: Icons.rule, onPressed: () async {
-                try {
-                  state.onUserAction();
-                  final r = await state.api.proxyValidate(vps.id);
-                  if (!context.mounted) return;
-                  showToast(context, context.l.f(r['valid'] == true ? 'pxValid' : 'pxInvalid', {'out': r['output']}),
-                      error: r['valid'] != true);
-                } catch (e) {
-                  if (context.mounted) showToast(context, '$e', error: true);
-                }
-              }),
-              const SizedBox(width: 8),
-              SmallButton(context.l.t('pxReload'), icon: Icons.refresh, onPressed: () async {
-                try {
-                  state.onUserAction();
-                  await state.api.proxyReload(vps.id);
-                  if (context.mounted) showToast(context, context.l.t('pxReloaded'));
-                } catch (e) {
-                  if (context.mounted) showToast(context, '$e', error: true);
-                }
-              }),
-              const SizedBox(width: 8),
-              FilledButton.icon(
+              if (proxy.provider != 'traefik') ...[
+                SmallButton(context.l.t('pxValidate'), icon: Icons.rule, onPressed: () async {
+                  try {
+                    state.onUserAction();
+                    final r = await state.api.proxyValidate(vps.id);
+                    if (!context.mounted) return;
+                    showToast(context, context.l.f(r['valid'] == true ? 'pxValid' : 'pxInvalid', {'out': r['output']}),
+                        error: r['valid'] != true);
+                  } catch (e) {
+                    if (context.mounted) showToast(context, '$e', error: true);
+                  }
+                }),
+                const SizedBox(width: 8),
+              ],
+              if (proxy.provider != 'traefik') ...[
+                SmallButton(context.l.t('pxReload'), icon: Icons.refresh, onPressed: () async {
+                  try {
+                    state.onUserAction();
+                    await state.api.proxyReload(vps.id);
+                    if (context.mounted) showToast(context, context.l.t('pxReloaded'));
+                  } catch (e) {
+                    if (context.mounted) showToast(context, '$e', error: true);
+                  }
+                }),
+                const SizedBox(width: 8),
+              ],
+              if (!_providers.containsKey(proxy.provider)) FilledButton.icon(
                 onPressed: _hasProvider(proxy) ? () => _openSiteForm(state, vps) : null,
                 icon: const Icon(Icons.add, size: 16),
                 label: Text(context.l.t('pxAddSite'), style: const TextStyle(fontSize: 12)),
@@ -106,14 +110,14 @@ class ProxyScreenState extends State<ProxyScreen> {
   /// An empty provider is not "none" — it is a snapshot that has not carried
   /// proxy state yet. Treating the two the same makes a server that is still
   /// connecting look like a server with no reverse proxy installed.
-  bool _hasProvider(ProxyState p) => p.provider == 'caddy' || p.provider == 'npm';
+  bool _hasProvider(ProxyState p) => p.provider == 'caddy' || p.provider == 'npm' || _providers.containsKey(p.provider);
 
   Widget _providerBadge(ProxyState proxy) {
     final label = switch (proxy.provider) {
       'caddy' => 'Caddy ${proxy.version}',
       'npm' => 'Nginx Proxy Manager',
       'none' => context.l.t('pxNoProvider'),
-      _ => context.l.t('pxWaitingAgent'),
+      _ => _providers[proxy.provider] ?? context.l.t('pxWaitingAgent'),
     };
     final color = !_hasProvider(proxy)
         ? BeacleColors.textDim
@@ -151,7 +155,7 @@ class ProxyScreenState extends State<ProxyScreen> {
       );
     }
     if (proxy.sites.isEmpty) {
-      return Center(child: Text(context.l.t('pxNoSites'), style: TextStyle(color: BeacleColors.textDim)));
+      return Center(child: Text(proxy.lastError.isNotEmpty ? proxy.lastError : context.l.t(_providers.containsKey(proxy.provider)?'pxNoTargets':'pxNoSites'), style: TextStyle(color: BeacleColors.textDim)));
     }
     return SmoothListView(
       padding: const EdgeInsets.all(16),
@@ -197,7 +201,7 @@ class ProxyScreenState extends State<ProxyScreen> {
                   ),
                   _upstreamBadge(s),
                   const SizedBox(width: 8),
-                  _sslBadge(s),
+                  if(s.kind != 'endpoint') _sslBadge(s),
                   const SizedBox(width: 16),
                   if (s.rawConfig.isNotEmpty)
                     IconButton(
@@ -210,7 +214,7 @@ class ProxyScreenState extends State<ProxyScreen> {
                     tooltip: context.l.t('edit'),
                     onPressed: () => _openSiteForm(state, vps, existing: s),
                   ),
-                  IconButton(
+                  if(s.kind != 'endpoint') IconButton(
                     icon: Icon(Icons.delete_outline, size: 16, color: BeacleColors.err),
                     tooltip: s.managed ? context.l.t('delete') : context.l.t('pxOnlyManaged'),
                     onPressed: !s.managed
@@ -281,6 +285,7 @@ class ProxyScreenState extends State<ProxyScreen> {
   /// Distinguishes sites Beacle owns from ones parsed out of the hand-written
   /// Caddyfile, because only the former can be rewritten from the form.
   Widget _sourceChip(ProxySite s) {
+    if (s.kind == 'endpoint') return _chip(_providers[s.provider] ?? s.provider, s.sourceFile);
     final field = CaddyField.parse(s);
     if (field != null) return _chip(field.directive, s.sourceFile);
     if (s.managed) {
