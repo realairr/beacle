@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -514,7 +515,12 @@ func fingerprintSystemd(svc shared.ServicesState) string {
 }
 
 func fingerprintProxy(p shared.ProxyState) string {
-	return fmt.Sprintf("%s|r:%v|e:%s", p.Provider, p.Running, p.LastError)
+	var fp strings.Builder
+	fmt.Fprintf(&fp, "%s|r:%v|e:%s", p.Provider, p.Running, p.LastError)
+	for _, site := range p.Sites {
+		fp.WriteString("|" + site.ID)
+	}
+	return fp.String()
 }
 
 func fingerprintPorts(ports []shared.PortInfo) string {

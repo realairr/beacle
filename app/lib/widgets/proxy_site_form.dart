@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'proxy_target_form.dart';
 
 /// The reverse proxy site editor: a form that replaces editing a Caddyfile by
 /// hand. Shows the config it will generate, so nothing about the result is a
@@ -15,9 +16,12 @@ Future<bool> showProxySiteForm(
   required Vps vps,
   ProxySite? existing,
 }) async {
+  final field = existing == null ? null : CaddyField.parse(existing);
   final saved = await showDialog<bool>(
     context: context,
-    builder: (_) => _ProxySiteForm(state: state, vps: vps, existing: existing),
+    builder: (_) => existing != null && (field != null || existing.kind == 'endpoint')
+        ? ProxyTargetForm(state: state, vps: vps, site: existing, field: field)
+        : _ProxySiteForm(state: state, vps: vps, existing: existing),
   );
   return saved ?? false;
 }
@@ -53,7 +57,7 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
       text: widget.existing != null && widget.existing!.rawConfig.isNotEmpty
           ? widget.existing!.rawConfig
           : _preview);
-  late bool _raw = widget.existing != null && (!widget.existing!.editable || widget.existing!.rawEdited);
+  late bool _raw = widget.existing != null && (!widget.existing!.editable || widget.existing!.rawEdited || widget.existing!.id.startsWith('caddyfile:'));
 
   bool _advanced = false;
   bool _busy = false;
@@ -204,16 +208,7 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (notice != null) notice,
-                    // The fields describe a site the form can generate. In raw
-                    // mode they no longer drive the save, so they stop
-                    // accepting input rather than quietly lying.
-                    IgnorePointer(
-                      ignoring: _raw,
-                      child: Opacity(
-                        opacity: _raw ? 0.4 : 1,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
+                    if (!_raw) ...[
                     TextField(
                       controller: _domain,
                       autofocus: true,
@@ -313,10 +308,7 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
                         onChanged: (h) => setState(() => _headers = h),
                       ),
                     ],
-                          ],
-                        ),
-                      ),
-                    ),
+                    ],
 
                     const SizedBox(height: 16),
                     Row(children: [
@@ -330,7 +322,7 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
                       // Sites the form cannot model have nothing to go back to,
                       // so they stay in raw mode instead of offering a switch
                       // that would rewrite them into something plainer.
-                      if (_canEditRaw && (widget.existing!.editable || widget.existing!.managed))
+                      if (_canEditRaw && !widget.existing!.id.startsWith('caddyfile:') && (widget.existing!.editable || widget.existing!.managed))
                         SmallButton(
                           context.l.t(_raw ? 'psfBackToForm' : 'psfEditAsConfig'),
                           icon: _raw ? Icons.tune : Icons.code,

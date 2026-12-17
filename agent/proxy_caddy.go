@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -474,7 +475,7 @@ func (a *caddyAdapter) loadCaddyfileSites(managed []shared.ProxySite) []shared.P
 
 		port, inUse, healthy := a.probeUpstream(upstream)
 		out = append(out, shared.ProxySite{
-			ID:              "caddyfile:" + domain,
+			ID:              blockID(blk),
 			Domain:          domain,
 			Domains:         blk.Addresses,
 			Upstream:        upstream,
@@ -673,6 +674,11 @@ func (a *caddyAdapter) UpdateSiteRaw(id, raw string) (shared.ProxySite, error) {
 	return a.updateManagedRaw(id, raw, blocks[0])
 }
 
+// Bind edits to the exact snapshot block. HTTP and HTTPS can share a host.
+func blockID(blk caddyBlock) string {
+	return fmt.Sprintf("caddyfile:@%x", sha256.Sum256([]byte(blk.Raw)))
+}
+
 // updateCaddyfileRaw rewrites one block inside the main Caddyfile in place. The
 // site keeps living where its owner put it — Beacle is not moving hand-written
 // config into its own directory behind the user's back.
@@ -686,9 +692,11 @@ func (a *caddyAdapter) updateCaddyfileRaw(domain, raw string, first caddyBlock) 
 	var target caddyBlock
 	found := false
 	for _, blk := range parseCaddyfile(src) {
-		if len(blk.Addresses) > 0 && strings.EqualFold(bareHost(blk.Addresses[0]), domain) {
+		if len(blk.Addresses) > 0 && (blockID(blk) == "caddyfile:"+domain || strings.EqualFold(bareHost(blk.Addresses[0]), domain)) {
+			if found {
+				return shared.ProxySite{}, fmt.Errorf("ambiguous site; refresh before saving")
+			}
 			target, found = blk, true
-			break
 		}
 	}
 	if !found {
@@ -709,7 +717,7 @@ func (a *caddyAdapter) updateCaddyfileRaw(domain, raw string, first caddyBlock) 
 	// changed the domain, and the panel keys sites by it.
 	newDomain := bareHost(first.Addresses[0])
 	for _, s := range a.loadCaddyfileSites(nil) {
-		if strings.EqualFold(s.Domain, newDomain) {
+		if s.ID == blockID(first) {
 			return s, nil
 		}
 	}

@@ -7,6 +7,7 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/proxy_site_form.dart';
+import '../widgets/proxy_target_form.dart';
 
 /// Reverse proxy GUI - shared UI for Caddy and Nginx Proxy Manager.
 /// Site management is a form, never a file editor.
@@ -204,14 +205,9 @@ class ProxyScreenState extends State<ProxyScreen> {
                       tooltip: context.l.t('pxViewConfig'),
                       onPressed: () => _showRawConfig(s),
                     ),
-                  // Everything is editable now: what the form cannot model, the
-                  // raw editor can, so the button opens straight into it
-                  // instead of being dead.
                   IconButton(
-                    icon: Icon(s.editable || s.managed ? Icons.edit_outlined : Icons.code, size: 16),
-                    tooltip: s.editable || s.managed
-                        ? context.l.t('edit')
-                        : context.l.f('pxEditAsConfig', {'reason': s.readOnlyReason}),
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    tooltip: context.l.t('edit'),
                     onPressed: () => _openSiteForm(state, vps, existing: s),
                   ),
                   IconButton(
@@ -278,13 +274,15 @@ class ProxyScreenState extends State<ProxyScreen> {
       return '${context.l.t('pxStaticFiles')} + → ${s.upstream}';
     }
     if (s.upstream.isNotEmpty) return '→ ${s.upstream}';
-    if (s.kind == 'static') return context.l.t('pxServesFiles');
+    if (s.kind == 'static') return CaddyField.parse(s)?.value ?? context.l.t('pxServesFiles');
     return context.l.t('pxNoReverseProxy');
   }
 
   /// Distinguishes sites Beacle owns from ones parsed out of the hand-written
   /// Caddyfile, because only the former can be rewritten from the form.
   Widget _sourceChip(ProxySite s) {
+    final field = CaddyField.parse(s);
+    if (field != null) return _chip(field.directive, s.sourceFile);
     if (s.managed) {
       if (!s.rawEdited) return const SizedBox.shrink();
       // A managed site written by hand is no longer generated from the form —
