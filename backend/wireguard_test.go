@@ -298,3 +298,33 @@ func TestWireGuardServersSurviveStateReset(t *testing.T) {
 		t.Fatal("deleted server came back from the peers file")
 	}
 }
+
+func TestWGCustomPortsOnSharedIPv4(t *testing.T) {
+	srv := newWGTestServer(t)
+	h := srv.Routes()
+	seen := map[string]bool{}
+	for _, port := range []int{30264, 40264, 65535, -1, 65536} {
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf("{\"transport\":\"wireguard\",\"public_ip\":\"203.0.113.5\",\"wg_port\":%d}", port)
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/vps", bytes.NewBufferString(body)))
+		if port < 1 || port > 65535 {
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("invalid port %d: %d", port, rec.Code)
+			}
+			continue
+		}
+		var v shared.VPS
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.WGEndpoint != fmt.Sprintf("203.0.113.5:%d", port) || seen[v.ID] {
+			t.Fatalf("port %d: unexpected endpoint or duplicate", port)
+		}
+		seen[v.ID] = true
+		join, err := srv.wg.JoinFor(srv.store.GetVPS(v.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := shared.DecodeWGJoin(join.Encode())
+		if err != nil || decoded.ListenPort != port {
+			t.Fatalf("wrong agent port for %d", port)
+		}
+	}
+}
