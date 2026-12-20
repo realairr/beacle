@@ -176,8 +176,14 @@ class ApiClient {
   /// webhooks; 0 never.
   Future<void> setPanelQuiet(int minutes) => put('/api/webhooks/panel-quiet', body: {'minutes': minutes});
 
-  Future<String> testWebhooks() async =>
-      ((await post('/api/webhooks/test')) as Map)['via'] as String? ?? '';
+  Future<String> testWebhooks({List<WebhookTarget>? draft}) async {
+    final result = await post(
+      draft == null ? '/api/webhooks/test' : '/api/webhooks/test-draft',
+      body: draft == null ? null : {'targets': draft.map((t) => t.toJson()).toList()},
+      timeout: const Duration(minutes: 2),
+    );
+    return (result as Map)['via'] as String? ?? '';
+  }
 
   Future<List<VpsLink>> links() async =>
       ((await get('/api/links')) as List? ?? []).map((e) => VpsLink.fromJson(e)).toList();

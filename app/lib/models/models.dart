@@ -704,18 +704,20 @@ class RestoreResult {
 /// One notification destination: Discord webhook URL, ntfy topic URL, or a
 /// Telegram bot token plus chat id.
 class WebhookTarget {
-  String id, kind, url, chatId;
-  WebhookTarget({this.id = '', this.kind = 'discord', this.url = '', this.chatId = ''});
+  String id, kind, url, chatId, ntfyToken;
+  WebhookTarget({this.id = '', this.kind = 'discord', this.url = '', this.chatId = '', this.ntfyToken = ''});
   WebhookTarget.fromJson(Map<String, dynamic> j)
       : id = _s(j['id']),
         kind = _s(j['kind']),
         url = _s(j['url']),
-        chatId = _s(j['chat_id']);
+        chatId = _s(j['chat_id']),
+        ntfyToken = _s(j['ntfy_token']);
   Map<String, dynamic> toJson() => {
         'id': id,
         'kind': kind,
         'url': url,
-        'chat_id': chatId,
+        if (kind == 'telegram') 'chat_id': chatId,
+        if (kind == 'ntfy' && ntfyToken.isNotEmpty) 'ntfy_token': ntfyToken,
       };
 }
 

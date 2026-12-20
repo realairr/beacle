@@ -160,6 +160,10 @@ func applyAgentOnline(e *VPSEntry, req shared.RegisterRequest, host, tsName stri
 	e.Restart = nil // a registering agent is back; any reboot is over
 	e.VPS.LastSeen = time.Now().UTC()
 	e.VPS.AgentVer = req.AgentVersion
+	e.TailnetIP = ""
+	if ip := net.ParseIP(req.TailscaleIP); ip.To4() != nil && isTailscaleIP(ip) {
+		e.TailnetIP = ip.String()
+	}
 	// Blank on an agent too old to send one; leaving the stored value
 	// alone would be worse, since a stale digest reads as a definite
 	// answer about bytes that are no longer running.

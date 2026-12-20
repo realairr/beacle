@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -19,8 +20,8 @@ import (
 // used to page for every agent at once when its own connection blinked.
 //
 // It binds to the Tailscale address only, never 0.0.0.0, so nothing new is
-// exposed to the internet. WireGuard servers have no Tailscale address and
-// serve nothing; watchers then fall back to probing the host.
+// exposed to the internet. WireGuard peers can also have Tailscale.
+// A WireGuard-only peer has no private route from another VPS.
 
 const livenessRecheck = time.Minute
 
@@ -43,17 +44,21 @@ func runLiveness(cfg *Config, tunnel tunnelState) {
 	}
 }
 
+var tailnet4 = netip.MustParsePrefix("100.64.0.0/10")
+
+func privateProbeIP(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && tailnet4.Contains(addr)
+}
+
 func (l *livenessServer) ensure() {
-	ip := ""
-	if !l.cfg.IsWireGuard() {
-		ip = tailscaleIPv4()
-	}
+	ip := tailscaleIPv4()
 	port := l.cfg.ListenPort
 	if port == 0 {
 		port = shared.DefaultAgentPort
 	}
 	want := ""
-	if net.ParseIP(ip) != nil {
+	if privateProbeIP(ip) {
 		want = net.JoinHostPort(ip, strconv.Itoa(port))
 	}
 
@@ -105,7 +110,7 @@ func (l *livenessServer) handle(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-var livenessHTTP = &http.Client{Timeout: 4 * time.Second}
+var livenessHTTP = &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // agentAlive asks a peer's liveness listener whether its agent runs. Only a
 // well-formed answer from the right agent counts: a refused or silent port
@@ -119,6 +124,12 @@ func agentAlive(peer shared.WatchdogPeer) bool {
 // agentLiveness is the peer's answer, ok only from the right agent.
 func agentLiveness(peer shared.WatchdogPeer) (shared.AgentLiveness, bool) {
 	var live shared.AgentLiveness
+	if peer.WireGuard {
+		if !privateProbeIP(peer.TailnetIP) {
+			return live, false
+		}
+		peer.Host = peer.TailnetIP
+	}
 	if peer.Host == "" {
 		return live, false
 	}

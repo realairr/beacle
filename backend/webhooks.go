@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"beacle/shared"
@@ -44,7 +45,7 @@ const (
 	watcherStability   = 24 * time.Hour
 	watchdogPushBudget = 15 * time.Second
 	// A send may verify the alert first (agent probe with one retry, then a
-	// host probe) and then post to every target in turn.
+	// host probe) and then post to the configured targets.
 	watchdogSendBudget = 45 * time.Second
 )
 
@@ -63,13 +64,17 @@ type WebhookService struct {
 	agentHub *AgentHub
 	history  *History
 
-	queue  chan shared.WebhookMessage
-	syncMu sync.Mutex // syncWatchers runs alone; overlapping ticks skip
-	pushed string     // pairKey of the last election pushed to the fleet
+	queue    chan shared.WebhookMessage
+	revision string // protected by mu, changed only after a successful save
+	pending  atomic.Bool
+	syncMu   sync.Mutex // protects the election and its confirmations
+	pushed   string
+	ready    map[string]bool
 }
 
 func NewWebhookService(dataDir string, store *Store, hub *AgentHub, history *History) *WebhookService {
 	w := &WebhookService{
+		revision: newID(),
 		path:     filepath.Join(dataDir, "webhooks.json"),
 		store:    store,
 		agentHub: hub,
@@ -130,8 +135,9 @@ func (w *WebhookService) Targets() []shared.WebhookTarget {
 // SetTargets replaces the destination list (validating each) and re-pushes
 // the fleet so watchers learn the new URLs within seconds.
 func (w *WebhookService) SetTargets(targets []shared.WebhookTarget) error {
+	targets = append([]shared.WebhookTarget(nil), targets...)
 	for i := range targets {
-		targets[i].Kind = stringNormalize(targets[i].Kind)
+		targets[i] = shared.NormalizeWebhookTarget(targets[i])
 		if targets[i].ID == "" {
 			targets[i].ID = newWebhookID()
 		}
@@ -140,11 +146,16 @@ func (w *WebhookService) SetTargets(targets []shared.WebhookTarget) error {
 		}
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	old := w.targets
 	w.targets = targets
-	err := w.persistLocked()
-	w.mu.Unlock()
+	if err := w.persistLocked(); err != nil {
+		w.targets = old
+		return err
+	}
+	w.revision = newID()
 	go w.SyncWatchers()
-	return err
+	return nil
 }
 
 // Pins returns the pinned watcher IDs (blank = automatic).
@@ -168,11 +179,16 @@ func (w *WebhookService) SetPanelQuiet(min int) error {
 		return fmt.Errorf("between 5 minutes and a day, or 0 for never")
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	old := w.panelQuietMin
 	w.panelQuietMin = min
-	err := w.persistLocked()
-	w.mu.Unlock()
+	if err := w.persistLocked(); err != nil {
+		w.panelQuietMin = old
+		return err
+	}
+	w.revision = newID()
 	go w.SyncWatchers()
-	return err
+	return nil
 }
 
 // SetPins pins either seat to a server, or back to automatic with "". The
@@ -190,11 +206,16 @@ func (w *WebhookService) SetPins(primary, secondary string) error {
 		}
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	oldPrimary, oldSecondary := w.pinPrimary, w.pinSecondary
 	w.pinPrimary, w.pinSecondary = primary, secondary
-	err := w.persistLocked()
-	w.mu.Unlock()
+	if err := w.persistLocked(); err != nil {
+		w.pinPrimary, w.pinSecondary = oldPrimary, oldSecondary
+		return err
+	}
+	w.revision = newID()
 	go w.SyncWatchers()
-	return err
+	return nil
 }
 
 // Enqueue hands an alert to the delivery worker without blocking evaluation.
@@ -208,8 +229,21 @@ func (w *WebhookService) Enqueue(msg shared.WebhookMessage) {
 
 // Run delivers queued alerts until the process ends.
 func (w *WebhookService) Run() {
+	// Both edges use the same FIFO. A suppressed or failed opening must
+	// never produce a standalone "back to normal" notification.
+	announced := map[string]bool{}
 	for msg := range w.queue {
+		if msg.Recovery {
+			owed := announced[msg.Incident]
+			delete(announced, msg.Incident)
+			if !owed {
+				continue
+			}
+		}
 		via, suppressed, err := w.deliver(msg)
+		if !msg.Recovery && msg.Incident != "" && via != "" && suppressed == "" {
+			announced[msg.Incident] = true
+		}
 		if err != nil {
 			log.Printf("webhooks: %q failed: %v", msg.Title, err)
 			continue
@@ -344,13 +378,38 @@ func sameNetwork(a, b shared.VPS) bool {
 // pair, a disable to everyone else. Idempotent — runs on a timer, on config
 // change, and when an agent (re)connects.
 func (w *WebhookService) SyncWatchers() {
-	if !w.syncMu.TryLock() {
+	if !w.pending.CompareAndSwap(false, true) {
 		return
 	}
+	w.syncMu.Lock()
 	defer w.syncMu.Unlock()
+	w.pending.Store(false)
+	w.prepareLocked(true)
+}
 
-	primary, secondary := w.Elect()
-	targets := w.Targets()
+// prepareLocked waits for in-flight pushes. A concurrent save invalidates
+// the entire snapshot, even if both elected IDs stayed the same.
+func (w *WebhookService) prepareLocked(force bool) (*shared.VPS, *shared.VPS, string) {
+	for {
+		w.mu.Lock()
+		rev, targets, quiet := w.revision, w.targets, w.panelQuietMin
+		w.mu.Unlock()
+		primary, secondary := w.Elect()
+		key := rev + "|" + pairKey(primary, secondary)
+		if force || w.pushed != key || (primary != nil && !w.ready[primary.ID]) || (secondary != nil && !w.ready[secondary.ID]) {
+			w.ready = w.pushWatchers(primary, secondary, targets, quiet, rev)
+			w.pushed = key
+		}
+		w.mu.Lock()
+		current := rev == w.revision
+		w.mu.Unlock()
+		if current {
+			return primary, secondary, rev
+		}
+	}
+}
+
+func (w *WebhookService) pushWatchers(primary, secondary *shared.VPS, targets []shared.WebhookTarget, quiet int, rev string) map[string]bool {
 	peers := []shared.WatchdogPeer{}
 	for _, v := range w.store.ListVPS() {
 		host := watchdogHost(v)
@@ -361,15 +420,29 @@ func (w *WebhookService) SyncWatchers() {
 		if port == 0 {
 			port = shared.DefaultAgentPort
 		}
-		peers = append(peers, shared.WatchdogPeer{ID: v.ID, Name: v.Name, Host: host, AgentPort: port})
+		p := shared.WatchdogPeer{ID: v.ID, Name: v.Name, Host: host, AgentPort: port, WireGuard: v.IsWireGuard()}
+		if p.WireGuard {
+			if entry := w.store.GetVPS(v.ID); entry != nil {
+				p.TailnetIP = entry.TailnetIP
+			}
+		}
+		peers = append(peers, p)
 	}
 	primaryID := ""
 	if primary != nil {
 		primaryID = primary.ID
 	}
-	w.mu.Lock()
-	w.pushed = pairKey(primary, secondary)
-	w.mu.Unlock()
+	ready := map[string]bool{}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	path := "/api/watchdog/config"
+	for _, t := range targets {
+		// Older agents silently ignore unknown JSON fields. Never ask
+		// them to send to a protected topic without its token.
+		if t.NtfyToken != "" {
+			path = "/api/watchdog/config-auth"
+		}
+	}
 	for _, v := range w.store.ListVPS() {
 		if !w.agentHub.Connected(v.ID) {
 			continue
@@ -388,14 +461,40 @@ func (w *WebhookService) SyncWatchers() {
 			wc.PrimaryID = primaryID
 			wc.Webhooks = targets
 			wc.Peers = peers
-			wc.PanelQuietMin = w.PanelQuiet()
+			wc.PanelQuietMin = quiet
+			wc.Revision = rev
 		}
-		body, _ := json.Marshal(wc)
-		_, code, err := w.agentHub.Request(v.ID, "POST", "/api/watchdog/config", body, watchdogPushBudget)
-		if err != nil || code < 200 || code >= 300 {
-			log.Printf("webhooks: push to %s failed: %v (code %d)", v.Name, err, code)
-		}
+		wg.Go(func() {
+			route := "/api/watchdog/config"
+			if wc.Enabled {
+				route = path
+			}
+			body, _ := json.Marshal(wc)
+			response, code, err := w.agentHub.Request(v.ID, "POST", route, body, watchdogPushBudget)
+			if code == 404 && route == "/api/watchdog/config-auth" {
+				// A legacy watcher must not keep notifying old destinations.
+				disable, _ := json.Marshal(shared.WatchdogConfig{SelfID: v.ID})
+				_, _, _ = w.agentHub.Request(v.ID, "POST", "/api/watchdog/config", disable, watchdogPushBudget)
+			}
+			var ack struct {
+				OK       bool   `json:"ok"`
+				Revision string `json:"revision"`
+			}
+			if err != nil || code < 200 || code >= 300 || json.Unmarshal(response, &ack) != nil || !ack.OK ||
+				(route == "/api/watchdog/config-auth" && ack.Revision == "") ||
+				(ack.Revision != "" && ack.Revision != wc.Revision) {
+				log.Printf("webhooks: config not confirmed by %s (code %d)", v.Name, code)
+				return
+			}
+			if wc.Enabled {
+				mu.Lock()
+				ready[v.ID] = true
+				mu.Unlock()
+			}
+		})
 	}
+	wg.Wait()
+	return ready
 }
 
 func pairKey(primary, secondary *shared.VPS) string {
@@ -422,41 +521,67 @@ func (w *WebhookService) deliver(msg shared.WebhookMessage) (via string, suppres
 	if len(w.Targets()) == 0 {
 		return "", "", nil // configured nowhere — nothing to do
 	}
-	primary, secondary := w.Elect()
-	w.mu.Lock()
-	stale := w.pushed != pairKey(primary, secondary)
-	w.mu.Unlock()
-	if stale {
-		// The pair changed since the last push — typically because a
-		// watcher is the server that just went down. With no direct path
-		// from this computer any more, the new watcher must hold the
-		// targets before it is asked to send.
-		w.SyncWatchers()
-	}
+	w.syncMu.Lock()
+	primary, secondary, rev := w.prepareLocked(false)
+	ready := w.ready
+	w.syncMu.Unlock()
+	msg.Revision = rev
 	body, _ := json.Marshal(msg)
+	return w.route(primary, secondary, ready, "/api/watchdog/send", body)
+}
+
+// Draft tests always use a dedicated agent route. An older watcher must
+// reject the request rather than test its previously saved destinations.
+func (w *WebhookService) TestTargets(req shared.WatchdogTest) (string, error) {
+	primary, secondary := w.Elect()
+	body, _ := json.Marshal(req)
+	via, _, err := w.route(primary, secondary, nil, "/api/watchdog/test", body)
+	return via, err
+}
+
+func (w *WebhookService) route(primary, secondary *shared.VPS, ready map[string]bool, path string, body []byte) (string, string, error) {
+	lastErr := errNoWatcher
 	for _, cand := range []struct {
 		role string
 		vps  *shared.VPS
 	}{{"primary", primary}, {"secondary", secondary}} {
-		if cand.vps == nil {
+		if cand.vps == nil || (ready != nil && !ready[cand.vps.ID]) {
 			continue
 		}
-		resp, code, err := w.agentHub.Request(cand.vps.ID, "POST", "/api/watchdog/send", body, watchdogSendBudget)
-		if err == nil && code >= 200 && code < 300 {
-			via = "watcher " + cand.vps.Name + " (" + cand.role + ")"
-			// Agents before 2.2 answer {"ok":true} and always send.
-			var res struct {
-				Sent   *bool  `json:"sent"`
-				Reason string `json:"reason"`
+		resp, code, err := w.agentHub.Request(cand.vps.ID, "POST", path, body, watchdogSendBudget)
+		if code == 404 && ready == nil {
+			lastErr = errors.New("update the watcher agent to test draft destinations")
+		}
+		if err != nil || code < 200 || code >= 300 {
+			log.Printf("webhooks: %s watcher %s failed (code %d)", cand.role, cand.vps.Name, code)
+			continue
+		}
+		via := "watcher " + cand.vps.Name + " (" + cand.role + ")"
+		var res struct {
+			shared.WatchdogSendResult
+			OK bool `json:"ok"`
+		}
+		if json.Unmarshal(resp, &res) != nil {
+			continue
+		}
+		if res.Failed > 0 {
+			lastErr = fmt.Errorf("%d destination(s) failed", res.Failed)
+			if res.HTTPStatus >= 300 && res.HTTPStatus < 600 {
+				lastErr = fmt.Errorf("%w (%s)", lastErr, shared.WebhookHTTPError(res.HTTPStatus))
 			}
-			if json.Unmarshal(resp, &res) == nil && res.Sent != nil && !*res.Sent {
-				return via, res.Reason, nil
+			if res.Sent {
+				return via, "", fmt.Errorf("partial delivery via %s: %w", via, lastErr)
 			}
+			continue
+		}
+		if res.Sent || (ready != nil && res.OK) {
 			return via, "", nil
 		}
-		log.Printf("webhooks: %s watcher %s failed: %v (code %d)", cand.role, cand.vps.Name, err, code)
+		if ready != nil && res.Reason != "" {
+			return via, "not confirmed by watcher", nil
+		}
 	}
-	return "", "", errNoWatcher
+	return "", "", lastErr
 }
 
 // SendTest delivers a test message down the real path and reports the route.
@@ -464,25 +589,8 @@ func (w *WebhookService) SendTest() (string, error) {
 	if len(w.Targets()) == 0 {
 		return "", nil
 	}
-	via, _, err := w.deliver(shared.WebhookMessage{
-		Title:    "Beacle test notification",
-		Body:     "Webhooks are wired up. Alerts will arrive here.",
-		Severity: "info",
-	})
+	via, _, err := w.deliver(shared.WebhookTestMessage())
 	return via, err
-}
-
-func stringNormalize(s string) string {
-	switch s {
-	case "Discord", "DISCORD":
-		return shared.WebhookDiscord
-	case "Ntfy", "NTFY":
-		return shared.WebhookNtfy
-	case "Telegram", "TELEGRAM":
-		return shared.WebhookTelegram
-	default:
-		return s
-	}
 }
 
 // watchdogHost is the address a fleet watcher pings. WireGuard servers have

@@ -55,6 +55,16 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
   bool whLoading = false;
   bool whSaving = false;
   bool whTesting = false;
+  bool whDirty = false;
+  bool get _whBusy => whSaving || whTesting || whLoading;
+
+  void _editTarget(VoidCallback change) {
+    setState(() {
+      change();
+      whDirty = true;
+      whStatus = null;
+    });
+  }
   String? whStatus;
 
   // Status tab
@@ -322,7 +332,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
           child: DropdownButton<String>(
             value: options.containsKey(value) ? value : options.keys.first,
             dropdownColor: BeacleColors.surfaceHi,
-            style: TextStyle(fontSize: 13, color: BeacleColors.text),
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 13, color: BeacleColors.text),
             items: [
               for (final e in options.entries)
                 DropdownMenuItem(value: e.key, child: Text(e.value)),
@@ -1090,7 +1100,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
     }
   }
 
-  Future<void> _loadWebhooks() async {
+  Future<void> _loadWebhooks({bool replaceTargets = false}) async {
     setState(() {
       whLoading = true;
       whStatus = null;
@@ -1100,9 +1110,10 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
       if (!mounted) return;
       setState(() {
         webhooks = w;
-        whEdit = w.targets
-            .map((t) => WebhookTarget(id: t.id, kind: t.kind, url: t.url, chatId: t.chatId))
-            .toList();
+        if (replaceTargets || !whDirty) {
+          whEdit = w.targets.map((t) => WebhookTarget.fromJson(t.toJson())).toList();
+          whDirty = false;
+        }
         whLoading = false;
       });
     } catch (e) {
@@ -1122,11 +1133,12 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
     try {
       context.read<AppState>().onUserAction();
       await context.read<AppState>().api.setWebhooks(whEdit);
-      await _loadWebhooks();
+      if (!mounted) return;
+      await _loadWebhooks(replaceTargets: true);
       if (!mounted) return;
       setState(() {
         whSaving = false;
-        whStatus = context.l.t('whSaved');
+        whStatus ??= L.read(context).t('whSaved');
       });
     } catch (e) {
       if (!mounted) return;
@@ -1235,11 +1247,13 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
       whStatus = null;
     });
     try {
-      final via = await context.read<AppState>().api.testWebhooks();
+      final via = await context.read<AppState>().api.testWebhooks(
+            draft: whDirty ? whEdit : null,
+          );
       if (!mounted) return;
       setState(() {
         whTesting = false;
-        whStatus = context.l.f('whTestSent', {'via': via});
+        whStatus = L.read(context).f('whTestSent', {'via': via});
       });
     } catch (e) {
       if (!mounted) return;
@@ -1257,7 +1271,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
         PanelCard(
           title: context.l.t('whSenders'),
           trailing: SmallButton(context.l.t('refresh'),
-              icon: Icons.refresh, onPressed: whLoading ? null : _loadWebhooks),
+              icon: Icons.refresh, onPressed: _whBusy ? null : _loadWebhooks),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1296,68 +1310,89 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
         const SizedBox(height: 16),
         PanelCard(
           title: context.l.t('whTargets'),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (whEdit.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(context.l.t('whEmpty'),
-                      style:
-                          TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+          child: AbsorbPointer(
+            absorbing: _whBusy || webhooks == null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (whEdit.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(context.l.t('whEmpty'),
+                        style:
+                            TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+                  ),
+                for (var i = 0; i < whEdit.length; i++) _webhookEditor(i),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    SmallButton('Discord',
+                        icon: Icons.add,
+                        onPressed: () => _editTarget(() =>
+                            whEdit.add(WebhookTarget(kind: 'discord')))),
+                    SmallButton('ntfy',
+                        icon: Icons.add,
+                        onPressed: () =>
+                            _editTarget(() => whEdit.add(WebhookTarget(kind: 'ntfy')))),
+                    SmallButton('Telegram',
+                        icon: Icons.add,
+                        onPressed: () => _editTarget(
+                            () => whEdit.add(WebhookTarget(kind: 'telegram')))),
+                  ],
                 ),
-              for (var i = 0; i < whEdit.length; i++) _webhookEditor(i),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  SmallButton('+ Discord',
-                      icon: Icons.add,
-                      onPressed: () => setState(() =>
-                          whEdit.add(WebhookTarget(kind: 'discord')))),
-                  SmallButton('+ ntfy',
-                      icon: Icons.add,
-                      onPressed: () =>
-                          setState(() => whEdit.add(WebhookTarget(kind: 'ntfy')))),
-                  SmallButton('+ Telegram',
-                      icon: Icons.add,
-                      onPressed: () => setState(
-                          () => whEdit.add(WebhookTarget(kind: 'telegram')))),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  SmallButton(context.l.t('save'),
-                      icon: Icons.check,
-                      onPressed: whSaving ? null : _saveWebhooks),
-                  SmallButton(context.l.t('whTest'),
-                      icon: Icons.send_outlined,
-                      onPressed:
-                          (whTesting || whEdit.isEmpty) ? null : _testWebhooks),
-                ],
-              ),
-              if (whStatus != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(whStatus!,
-                      style:
-                          TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    SmallButton(context.l.t('save'),
+                        icon: Icons.check,
+                        onPressed: _whBusy || !whDirty ? null : _saveWebhooks),
+                    SmallButton(context.l.t('whTest'),
+                        icon: Icons.send_outlined,
+                        onPressed:
+                            (_whBusy || whEdit.isEmpty) ? null : _testWebhooks),
+                  ],
                 ),
-            ],
+                if (whTesting || whSaving)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 10),
+                    child: LinearProgressIndicator(),
+                  ),
+                if (whDirty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(context.l.t('whDraft'),
+                        style: TextStyle(fontSize: 12, color: BeacleColors.warn)),
+                  ),
+                if (whStatus != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(whStatus!,
+                        style:
+                            TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+                  ),
+              ],
+            ),
           ),
         ),
       ],
     );
   }
 
+  // A token belongs to one HTTPS server, even when editing an existing row.
+  String _ntfyOrigin(String address) {
+    final uri = Uri.tryParse(address);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return '';
+    return uri.origin;
+  }
+
   Widget _webhookEditor(int i) {
     final t = whEdit[i];
     final isTelegram = t.kind == 'telegram';
     return Container(
-      key: ValueKey('${t.id}-$i'),
+      key: ObjectKey(t),
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -1373,13 +1408,16 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
               child: DropdownButton<String>(
                 value: t.kind,
                 dropdownColor: BeacleColors.surfaceHi,
-                style: TextStyle(fontSize: 13, color: BeacleColors.text),
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 13, color: BeacleColors.text),
                 items: const [
                   DropdownMenuItem(value: 'discord', child: Text('Discord')),
                   DropdownMenuItem(value: 'ntfy', child: Text('ntfy')),
                   DropdownMenuItem(value: 'telegram', child: Text('Telegram')),
                 ],
-                onChanged: (v) => setState(() => t.kind = v ?? 'discord'),
+                onChanged: (v) {
+                  if (v == null || v == t.kind) return;
+                  _editTarget(() => whEdit[i] = WebhookTarget(id: t.id, kind: v));
+                },
               ),
             ),
             const Spacer(),
@@ -1388,7 +1426,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
               tooltip: context.l.t('delete'),
               color: BeacleColors.err,
               visualDensity: VisualDensity.compact,
-              onPressed: () => setState(() => whEdit.removeAt(i)),
+              onPressed: () => _editTarget(() => whEdit.removeAt(i)),
             ),
           ]),
           const SizedBox(height: 6),
@@ -1403,8 +1441,16 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
           TextFormField(
             key: ValueKey('${t.id}-$i-url'),
             initialValue: t.url,
-            onChanged: (v) => t.url = v.trim(),
-            obscureText: isTelegram,
+            onChanged: (v) => _editTarget(() {
+              final next = v.trim();
+              if (t.kind == 'ntfy' && _ntfyOrigin(next) != _ntfyOrigin(t.url)) {
+                t.ntfyToken = '';
+              }
+              t.url = next;
+            }),
+            obscureText: t.kind != 'ntfy',
+            autocorrect: false,
+            enableSuggestions: false,
             decoration: InputDecoration(
               hintText: isTelegram
                   ? '123456:ABC-DEF…'
@@ -1417,6 +1463,26 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
             ),
             style: const TextStyle(fontSize: 12, fontFamily: 'Consolas'),
           ),
+          if (t.kind == 'ntfy') ...[
+            const SizedBox(height: 8),
+            Text(context.l.t('whNtfyToken'),
+                style: TextStyle(fontSize: 11, color: BeacleColors.textDim)),
+            const SizedBox(height: 4),
+            TextFormField(
+              key: ValueKey((i, 'ntfy-token', _ntfyOrigin(t.url))),
+              initialValue: t.ntfyToken,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              onChanged: (v) => _editTarget(() => t.ntfyToken = v.trim()),
+              decoration: const InputDecoration(
+                hintText: 'tk_…',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              ),
+              style: const TextStyle(fontSize: 12, fontFamily: 'Consolas'),
+            ),
+          ],
           if (isTelegram) ...[
             const SizedBox(height: 8),
             Text(context.l.t('whChatId'),
@@ -1425,7 +1491,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
             TextFormField(
               key: ValueKey('${t.id}-$i-chat'),
               initialValue: t.chatId,
-              onChanged: (v) => t.chatId = v.trim(),
+              onChanged: (v) => _editTarget(() => t.chatId = v.trim()),
               decoration: const InputDecoration(
                 hintText: '123456789',
                 isDense: true,

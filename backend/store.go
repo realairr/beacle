@@ -21,6 +21,7 @@ import (
 
 // VPSEntry is the persisted record for one VPS (registry + secret token).
 type VPSEntry struct {
+	TailnetIP  string     `json:"tailnet_ip,omitempty"` // optional private watchdog route on WireGuard
 	VPS        shared.VPS `json:"vps"`
 	AgentToken string     `json:"agent_token"`
 	// Restart marks a user-initiated reboot/poweroff in flight. While fresh,

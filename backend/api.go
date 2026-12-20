@@ -656,6 +656,26 @@ func (s *Server) handlePutWebhooks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleTestDraft(w http.ResponseWriter, r *http.Request) {
+	var req shared.WatchdogTest
+	if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Targets) == 0 {
+		writeErr(w, 400, "missing destinations")
+		return
+	}
+	for _, t := range req.Targets {
+		if err := shared.ValidateWebhookTarget(t); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	via, err := s.webhooks.TestTargets(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "via": via})
+}
+
 func (s *Server) handleTestWebhooks(w http.ResponseWriter, r *http.Request) {
 	via, err := s.webhooks.SendTest()
 	if err != nil {
@@ -712,6 +732,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PUT /api/webhooks", s.handlePutWebhooks)
 	mux.HandleFunc("PUT /api/webhooks/senders", s.handlePutWebhookSenders)
 	mux.HandleFunc("PUT /api/webhooks/panel-quiet", s.handlePutPanelQuiet)
+	mux.HandleFunc("POST /api/webhooks/test-draft", s.handleTestDraft)
 	mux.HandleFunc("POST /api/webhooks/test", s.handleTestWebhooks)
 	mux.HandleFunc("GET /api/actions", s.handleActions)
 	mux.HandleFunc("/api/links", s.handleLinks)

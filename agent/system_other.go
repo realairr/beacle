@@ -391,7 +391,7 @@ func (c *devCollector) FirewallStatus() (shared.FirewallStatus, error) {
 	ports, _ := c.Ports()
 	return shared.FirewallStatus{
 		Backend: "ufw", Enabled: true, DefaultIncoming: "deny", Editable: true,
-		Rules: append([]shared.FirewallRule{}, devFwRules...),
+		Rules:          append([]shared.FirewallRule{}, devFwRules...),
 		ProtectedPorts: []int{22, 8931},
 		OpenPorts:      ports,
 	}, nil
@@ -473,38 +473,24 @@ var devRestore = shared.RestoreResult{}
 
 func (c *devCollector) RestoreStatus() (shared.RestoreResult, error) { return devRestore, nil }
 
-var devWatchdog = shared.WatchdogConfig{}
+var devWatchdog watchdog
 
 func (c *devCollector) SetWatchdogConfig(wc shared.WatchdogConfig) error {
-	devWatchdog = wc
+	devWatchdog.mu.Lock()
+	defer devWatchdog.mu.Unlock()
+	devWatchdog.cfg = wc
 	return nil
 }
 
 func (c *devCollector) SendWatchdogMessage(msg shared.WebhookMessage) (shared.WatchdogSendResult, error) {
-	if len(devWatchdog.Webhooks) == 0 {
-		return shared.WatchdogSendResult{}, fmt.Errorf("no webhooks configured")
-	}
-	var firstErr error
-	sent := 0
-	for _, t := range devWatchdog.Webhooks {
-		if err := shared.SendWebhook(t, msg); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		sent++
-	}
-	if sent == 0 {
-		return shared.WatchdogSendResult{}, firstErr
-	}
-	return shared.WatchdogSendResult{Sent: true}, nil
+	return devWatchdog.deliver(msg)
 }
 
 func (c *devCollector) WatchdogStatus() (shared.WatchdogStatus, error) {
+	wc := devWatchdog.snapshot()
 	return shared.WatchdogStatus{
-		Enabled: devWatchdog.Enabled, Role: devWatchdog.Role,
-		Peers: len(devWatchdog.Peers), Webhooks: len(devWatchdog.Webhooks),
+		Enabled: wc.Enabled, Role: wc.Role,
+		Peers: len(wc.Peers), Webhooks: len(wc.Webhooks),
 	}, nil
 }
 

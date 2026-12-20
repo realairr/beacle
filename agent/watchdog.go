@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,7 +65,9 @@ func loadWatchdogConfig(cfg *Config) shared.WatchdogConfig {
 	if err != nil {
 		return wc
 	}
-	_ = json.Unmarshal(raw, &wc)
+	if json.Unmarshal(raw, &wc) != nil {
+		return shared.WatchdogConfig{}
+	}
 	return wc
 }
 
@@ -72,19 +76,38 @@ func (w *watchdog) setConfig(cfg *Config, wc shared.WatchdogConfig) error {
 	if err != nil {
 		return err
 	}
-	// Webhook URLs are secrets: token-equivalent for Discord/Telegram.
-	if err := os.WriteFile(watchdogPath(cfg), data, 0o600); err != nil {
-		return err
-	}
+	// Keep the previous file intact until a complete private copy is ready.
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	f, err := os.CreateTemp(cfg.StateDir(), ".watchdog-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Rename(f.Name(), watchdogPath(cfg)); err != nil {
+		return err
+	}
 	wasRole := w.cfg.Role
 	w.cfg = wc
-	if wc.Role != wasRole {
-		// A role change resets peer tracking: the new secondary must not
-		// inherit the old primary's announced set and stay silent forever.
+	if wc.Role != wasRole || !wc.Enabled {
+		// Start a fresh failure count after election, but keep recoveries
+		// owed for incidents this watcher already reported.
 		w.down = map[string]int{}
+		w.isolated = false
+	}
+	if !wc.Enabled {
 		w.announced = map[string]bool{}
+		w.panelLost, w.panelNoticed = time.Time{}, false
 	}
 	return nil
 }
@@ -96,28 +119,47 @@ func (w *watchdog) snapshot() shared.WatchdogConfig {
 }
 
 func (w *watchdog) sendAll(msg shared.WebhookMessage) error {
-	w.mu.Lock()
-	targets := append([]shared.WebhookTarget{}, w.cfg.Webhooks...)
-	w.mu.Unlock()
+	_, err := sendTargets(w.snapshot().Webhooks, msg)
+	return err
+}
+
+// Report a partial delivery without failing over and duplicating successes.
+func sendTargets(targets []shared.WebhookTarget, msg shared.WebhookMessage) (shared.WatchdogSendResult, error) {
+	var result shared.WatchdogSendResult
 	if len(targets) == 0 {
-		return fmt.Errorf("no webhooks configured")
+		return result, errors.New("no webhooks configured")
 	}
-	var firstErr error
-	sent := 0
-	for _, t := range targets {
-		if err := sendWebhook(t, msg); err != nil {
-			log.Printf("watchdog: %s webhook failed: %v", t.Kind, err)
-			if firstErr == nil {
-				firstErr = err
-			}
+	failures := make([]error, len(targets))
+	var group sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for i, t := range targets {
+		slots <- struct{}{}
+		group.Go(func() {
+			defer func() { <-slots }()
+			failures[i] = sendWebhook(t, msg)
+		})
+	}
+	group.Wait()
+	var first error
+	for i, err := range failures {
+		if err == nil {
+			result.Sent = true
 			continue
 		}
-		sent++
+		log.Printf("watchdog: destination %d failed: %v", i+1, err)
+		result.Failed++
+		if first == nil {
+			first = err
+			var status shared.WebhookHTTPError
+			if errors.As(err, &status) {
+				result.HTTPStatus = int(status)
+			}
+		}
 	}
-	if sent == 0 {
-		return firstErr
+	if !result.Sent {
+		return result, first
 	}
-	return nil
+	return result, nil
 }
 
 // Seams for tests: the network probes a verification runs, and delivery.
@@ -211,10 +253,11 @@ func (w *watchdog) deliver(msg shared.WebhookMessage) (shared.WatchdogSendResult
 		log.Printf("watchdog: not sending %q: %s", msg.Title, reason)
 		return shared.WatchdogSendResult{Sent: false, Reason: reason}, nil
 	}
-	if err := w.sendAll(msg); err != nil {
-		return shared.WatchdogSendResult{}, err
+	wc := w.snapshot()
+	if msg.Revision != "" && msg.Revision != wc.Revision {
+		return shared.WatchdogSendResult{}, errors.New("watcher configuration changed")
 	}
-	return shared.WatchdogSendResult{Sent: true}, nil
+	return sendTargets(wc.Webhooks, msg)
 }
 
 // verify decides whether a reachability alert holds from this watcher, and
@@ -287,7 +330,7 @@ func (w *watchdog) verify(msg shared.WebhookMessage) (shared.WebhookMessage, boo
 
 // peerUp probes one host: SSH first, ping as the fallback.
 func peerUp(host string) bool {
-	if host == "" {
+	if host == "" || strings.HasPrefix(host, "-") {
 		return false
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "22"), peerDialTimeout)
@@ -295,9 +338,15 @@ func peerUp(host string) bool {
 		_ = conn.Close()
 		return true
 	}
-	out, err := exec.Command("ping", "-c1", "-W3", host).CombinedOutput()
-	_ = out
-	return err == nil
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		if _, err := exec.LookPath("ping6"); err == nil {
+			return exec.CommandContext(ctx, "ping6", "-c", "1", "-W", "3", host).Run() == nil
+		}
+		return exec.CommandContext(ctx, "ping", "-6", "-c", "1", "-W", "3", host).Run() == nil
+	}
+	return exec.CommandContext(ctx, "ping", "-c", "1", "-W", "3", host).Run() == nil
 }
 
 // runWatchdog is started once from main and lives as long as the agent.
@@ -388,7 +437,9 @@ func (w *watchdog) panelQuiet(wc shared.WatchdogConfig) {
 func (w *watchdog) panelBack() {
 	w.mu.Lock()
 	lost, noticed := w.panelLost, w.panelNoticed
-	w.panelLost, w.panelNoticed = time.Time{}, false
+	if !noticed {
+		w.panelLost = time.Time{}
+	}
 	w.mu.Unlock()
 	if !noticed {
 		return
@@ -399,7 +450,11 @@ func (w *watchdog) panelBack() {
 		Severity: "info",
 	}); err != nil {
 		log.Printf("watchdog: panel-back notice failed: %v", err)
+		return
 	}
+	w.mu.Lock()
+	w.panelLost, w.panelNoticed = time.Time{}, false
+	w.mu.Unlock()
 }
 
 func (w *watchdog) selfName(wc shared.WatchdogConfig) string {
@@ -417,11 +472,11 @@ func (w *watchdog) allowedToSendLocked(wc shared.WatchdogConfig) bool {
 	if wc.Role != "secondary" || wc.PrimaryID == "" || wc.PrimaryID == wc.SelfID {
 		return true
 	}
-	return w.announced[wc.PrimaryID]
+	return w.down[wc.PrimaryID] >= watchdogDownAfter
 }
 
-// probePeers checks every peer except self. announce=false only warms the
-// failure counters (tunnel up); announce=true sends down/recovery notices.
+// probePeers checks every peer except self. announce gates new outages.
+// A recovery is owed only for an outage this watcher announced.
 func (w *watchdog) probePeers(wc shared.WatchdogConfig, announce bool) {
 	var peers []shared.WatchdogPeer
 	for _, p := range wc.Peers {
@@ -454,26 +509,32 @@ func (w *watchdog) probePeers(wc shared.WatchdogConfig, announce bool) {
 	}
 	w.mu.Lock()
 	w.isolated = false
+	// Decide failover using this entire sample, independent of peer order.
+	for i, p := range peers {
+		if up[i] {
+			w.down[p.ID] = 0
+		} else {
+			w.down[p.ID]++
+		}
+	}
 	w.mu.Unlock()
 
 	for i, peer := range peers {
 		w.mu.Lock()
 		if up[i] {
-			wasAnnounced := w.announced[peer.ID]
-			w.down[peer.ID] = 0
-			w.announced[peer.ID] = false
-			allow := w.allowedToSendLocked(wc)
+			owed := w.announced[peer.ID]
 			w.mu.Unlock()
-			if wasAnnounced && announce && allow {
-				_ = w.sendAll(shared.WebhookMessage{
-					Title:    "[info] " + peer.Name + " reachable again",
-					Body:     "Peer answers probes.",
-					Severity: "info",
-				})
+			// Only the watcher that actually sent the notice owes a recovery,
+			// even if the primary or the panel is back by now.
+			if owed {
+				if err := w.sendAll(shared.WebhookMessage{Title: "[info] " + peer.Name + " reachable again", Body: "Peer answers probes.", Severity: "info"}); err == nil {
+					w.mu.Lock()
+					delete(w.announced, peer.ID)
+					w.mu.Unlock()
+				}
 			}
 			continue
 		}
-		w.down[peer.ID]++
 		failures := w.down[peer.ID]
 		already := w.announced[peer.ID]
 		allow := w.allowedToSendLocked(wc)

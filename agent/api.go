@@ -15,11 +15,11 @@ import (
 
 // APIServer is the HTTP interface the backend uses to command this agent.
 type APIServer struct {
-	cfg   *Config
-	col   Collector
-	proxy *ProxyManager
-	upd   *Updater
-	files *FileManager
+	cfg     *Config
+	col     Collector
+	proxy   *ProxyManager
+	upd     *Updater
+	files   *FileManager
 	plugins *PluginHost
 
 	commands shellCommands
@@ -355,7 +355,23 @@ func (s *APIServer) Routes() http.Handler {
 		}
 		jsonOut(w, 200, map[string]any{"result": res})
 	}))
-	mux.HandleFunc("POST /api/watchdog/config", a(func(w http.ResponseWriter, r *http.Request) {
+	// Tests use a transient list and cannot overwrite the watchdog file.
+	mux.HandleFunc("POST /api/watchdog/test", a(func(w http.ResponseWriter, r *http.Request) {
+		var req shared.WatchdogTest
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Targets) == 0 {
+			jsonErr(w, 400, "bad test destinations")
+			return
+		}
+		for _, t := range req.Targets {
+			if err := shared.ValidateWebhookTarget(t); err != nil {
+				jsonErr(w, 400, err.Error())
+				return
+			}
+		}
+		result, _ := sendTargets(req.Targets, shared.WebhookTestMessage())
+		jsonOut(w, 200, result)
+	}))
+	configure := a(func(w http.ResponseWriter, r *http.Request) {
 		var cfg shared.WatchdogConfig
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 			jsonErr(w, 400, "bad json")
@@ -365,8 +381,10 @@ func (s *APIServer) Routes() http.Handler {
 			jsonErr(w, 500, err.Error())
 			return
 		}
-		jsonOut(w, 200, map[string]any{"ok": true})
-	}))
+		jsonOut(w, 200, map[string]any{"ok": true, "revision": cfg.Revision})
+	})
+	mux.HandleFunc("POST /api/watchdog/config", configure)
+	mux.HandleFunc("POST /api/watchdog/config-auth", configure)
 	mux.HandleFunc("POST /api/watchdog/send", a(func(w http.ResponseWriter, r *http.Request) {
 		var msg shared.WebhookMessage
 		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
@@ -374,7 +392,8 @@ func (s *APIServer) Routes() http.Handler {
 			return
 		}
 		res, err := s.col.SendWatchdogMessage(msg)
-		if err != nil {
+		// Older backends need a non-2xx response to try the other watcher.
+		if err != nil && (res.Failed == 0 || msg.Revision == "") {
 			jsonErr(w, 500, err.Error())
 			return
 		}

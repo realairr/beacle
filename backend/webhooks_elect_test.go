@@ -127,8 +127,11 @@ func TestWebhookTargetsSurviveARestartAndReportSaveErrors(t *testing.T) {
 
 	// A save that cannot happen is an error the panel shows, not a silent "ok".
 	w.path = filepath.Join(dir, "missing", "webhooks.json")
-	if err := w.SetTargets([]shared.WebhookTarget{target}); err == nil {
+	if err := w.SetTargets(nil); err == nil {
 		t.Fatal("failed save reported as success")
+	}
+	if got := w.Targets(); len(got) != 1 || got[0].URL != target.URL {
+		t.Fatal("failed save replaced destinations")
 	}
 }
 

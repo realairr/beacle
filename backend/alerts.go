@@ -85,7 +85,7 @@ func (e *AlertEngine) ResolvePluginAll(id string) {
 		parts := strings.SplitN(active, "|", 3)
 		if len(parts) == 3 && (parts[1] == string(shared.AlertPlugin) || parts[1] == string(shared.AlertPluginMetric)) &&
 			(strings.HasPrefix(parts[2], id+"|") || strings.HasPrefix(parts[2], id+".")) {
-			e.clear(parts[0], shared.AlertType(parts[1]), parts[2])
+			e.resolve(parts[0], shared.AlertType(parts[1]), parts[2], false)
 		}
 	}
 }
@@ -218,6 +218,7 @@ func (e *AlertEngine) fire(vps shared.VPS, t shared.AlertType, sev shared.AlertS
 	e.emit(a)
 	if e.notify != nil {
 		e.notify(shared.WebhookMessage{
+			Incident: notificationKey(a),
 			Title:    fmt.Sprintf("[%s] %s: %s", sev, vps.Name, alertTitle(t)),
 			Body:     msg,
 			Severity: string(sev),
@@ -257,11 +258,41 @@ func alertTitle(t shared.AlertType) string {
 	}
 }
 
+// A change of diagnosis or severity is still the same incident.
+func notificationKey(a shared.Alert) string {
+	switch a.Type {
+	case shared.AlertAgentOffline, shared.AlertAgentDown:
+		return a.VPSID + "|reachability"
+	case shared.AlertCertExpiring, shared.AlertPluginMetric:
+		if i := strings.LastIndexByte(a.Key, '|'); i >= 0 {
+			a.Key = a.Key[:i]
+		}
+	}
+	return a.VPSID + "|" + string(a.Type) + "|" + a.Key
+}
+
+func (e *AlertEngine) recovered(a shared.Alert) {
+	if e.notify == nil {
+		return
+	}
+	what := alertTitle(a.Type)
+	if a.Type == shared.AlertAgentOffline || a.Type == shared.AlertAgentDown {
+		what = "agent reconnected"
+	}
+	e.notify(shared.WebhookMessage{Incident: notificationKey(a), Recovery: true,
+		Title: fmt.Sprintf("[resolved] %s: %s", a.VPSName, what),
+		Body:  "Closed alert: " + a.Message, Severity: "info"})
+}
+
 // clear marks the condition as no longer holding — and resolves the alerts it
 // raised. Forgetting the active flag alone only allowed the alert to fire
 // again; the row itself stayed open forever, so a VPS that was unreachable for
 // five seconds an hour ago still reads as a problem.
 func (e *AlertEngine) clear(vpsID string, t shared.AlertType, key string) {
+	e.resolve(vpsID, t, key, true)
+}
+
+func (e *AlertEngine) resolve(vpsID string, t shared.AlertType, key string, recovered bool) {
 	if !e.active[vpsID+"|"+string(t)+"|"+key] {
 		// Nothing was raised, so there is nothing to resolve. Checked first
 		// because clear() is called on every healthy sample of every metric.
@@ -271,6 +302,9 @@ func (e *AlertEngine) clear(vpsID string, t shared.AlertType, key string) {
 	for _, a := range e.store.ResolveAlertsFor(vpsID, t, key) {
 		e.hub.Broadcast(shared.WSAlert, a)
 		e.emit(a)
+		if recovered {
+			e.recovered(a)
+		}
 	}
 }
 
@@ -284,6 +318,7 @@ func (e *AlertEngine) clearReachability(vpsID string) {
 		for _, a := range e.store.ResolveAlertsFor(vpsID, t, "") {
 			e.hub.Broadcast(shared.WSAlert, a)
 			e.emit(a)
+			e.recovered(a)
 		}
 	}
 	delete(e.reach, vpsID)
@@ -355,7 +390,7 @@ func (e *AlertEngine) EvaluateSnapshot(vps shared.VPS, snap *shared.VPSSnapshot)
 				}
 				if c.State == "running" {
 					e.clear(vps.ID, shared.AlertDockerCrash, c.ID)
-					e.clear(vps.ID, shared.AlertDockerCrash, c.ID+"-restart")
+					e.resolve(vps.ID, shared.AlertDockerCrash, c.ID+"-restart", false)
 				}
 			}
 		}
@@ -414,7 +449,7 @@ func (e *AlertEngine) evaluatePlugins(vps shared.VPS, values map[string]float64,
 		if e.sustained(vps.ID, "plugin|"+key, level != "") {
 			for _, l := range []string{"warn", "crit"} {
 				if l != level {
-					e.clear(vps.ID, shared.AlertPluginMetric, key+"|"+l)
+					e.resolve(vps.ID, shared.AlertPluginMetric, key+"|"+l, false)
 				}
 			}
 			label := d.Label
@@ -436,7 +471,7 @@ func (e *AlertEngine) evaluatePlugins(vps shared.VPS, values map[string]float64,
 		if rest, ok := strings.CutPrefix(id, prefix); ok {
 			key := rest[:strings.LastIndex(rest, "|")]
 			if _, still := values[key]; !still {
-				e.clear(vps.ID, shared.AlertPluginMetric, rest)
+				e.resolve(vps.ID, shared.AlertPluginMetric, rest, false)
 			}
 		}
 	}
@@ -479,7 +514,7 @@ func (e *AlertEngine) evaluateCerts(vps shared.VPS, sites []shared.ProxySite, no
 		}
 		for _, l := range certLevels {
 			if l != level {
-				e.clear(vps.ID, shared.AlertCertExpiring, s.Domain+"|"+l)
+				e.resolve(vps.ID, shared.AlertCertExpiring, s.Domain+"|"+l, level == "")
 			}
 		}
 		if level != "" {
@@ -489,7 +524,7 @@ func (e *AlertEngine) evaluateCerts(vps shared.VPS, sites []shared.ProxySite, no
 	for d := range e.certHosts[vps.ID] {
 		if !seen[d] {
 			for _, l := range certLevels {
-				e.clear(vps.ID, shared.AlertCertExpiring, d+"|"+l)
+				e.resolve(vps.ID, shared.AlertCertExpiring, d+"|"+l, false)
 			}
 		}
 	}
@@ -700,11 +735,11 @@ func (e *AlertEngine) sweepOffline() {
 
 			e.mu.Lock()
 			if hostUp {
-				e.clear(v.ID, shared.AlertAgentOffline, "")
+				e.resolve(v.ID, shared.AlertAgentOffline, "", false)
 				e.fire(v, shared.AlertAgentDown, shared.SeverityCritical, "",
 					shared.MsgAgentDown)
 			} else {
-				e.clear(v.ID, shared.AlertAgentDown, "")
+				e.resolve(v.ID, shared.AlertAgentDown, "", false)
 				e.fire(v, shared.AlertAgentOffline, shared.SeverityCritical, "",
 					shared.MsgAgentOffline)
 			}

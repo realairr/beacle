@@ -347,11 +347,11 @@ func (h *AgentHub) handleMessage(sess *agentSession, srv *Server, msg *shared.Ag
 		ch, ok := h.pending[msg.Result.RequestID]
 		if ok {
 			delete(h.pending, msg.Result.RequestID)
-		}
-		h.mu.Unlock()
-		if ok {
+			// Buffered, one result per ID. Make it visible before a socket
+			// close can finish the request as offline.
 			ch <- *msg.Result
 		}
+		h.mu.Unlock()
 
 	case shared.AgentWSHeartbeat:
 		// Older agents may still send JSON heartbeats — treat as liveness.
@@ -514,6 +514,17 @@ func (h *AgentHub) Request(vpsID, method, path string, body []byte, timeout time
 	select {
 	case res := <-ch:
 		return res.Body, res.StatusCode, nil
+	case <-sess.done:
+		h.mu.Lock()
+		delete(h.pending, requestID)
+		h.mu.Unlock()
+		// A reply may have arrived just before the socket closed.
+		select {
+		case res := <-ch:
+			return res.Body, res.StatusCode, nil
+		default:
+			return nil, 0, errAgentOffline
+		}
 	case <-time.After(timeout):
 		h.mu.Lock()
 		delete(h.pending, requestID)

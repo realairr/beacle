@@ -1,17 +1,21 @@
 package shared
 
-// Outgoing notifications: Discord, ntfy and Telegram, sent either by the
-// backend or — the normal case — by watcher agents on the two most stable
-// VPSes, so alerts survive the panel being closed. Both sides share these
-// builders so a message looks the same whoever sends it.
+// The backend prepares notifications and the fleet watchers send them.
+// A watcher can also raise an alert while the panel is closed.
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"mime"
+	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -23,10 +27,11 @@ const (
 // WebhookTarget is one notification destination. URL holds the Discord
 // webhook URL, the ntfy topic URL, or the Telegram bot token (with ChatID).
 type WebhookTarget struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"` // discord | ntfy | telegram
-	URL    string `json:"url"`
-	ChatID string `json:"chat_id,omitempty"` // telegram only
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // discord | ntfy | telegram
+	URL       string `json:"url"`
+	ChatID    string `json:"chat_id,omitempty"` // telegram only
+	NtfyToken string `json:"ntfy_token,omitempty"`
 }
 
 // WebhookMessage is one notification. VPSID and Alert name what it is about
@@ -34,6 +39,10 @@ type WebhookTarget struct {
 // before passing it on (see agent/watchdog.go). Both are blank for anything
 // else — tests, recoveries — which is sent as is.
 type WebhookMessage struct {
+	// Incident and Recovery stay in the panel's ordered delivery queue.
+	Incident string `json:"-"`
+	Recovery bool   `json:"-"`
+	Revision string `json:"revision,omitempty"`
 	Title    string `json:"title"`
 	Body     string `json:"body"`
 	Severity string `json:"severity"` // info | warning | critical
@@ -46,15 +55,19 @@ type WebhookMessage struct {
 // a Reason means the watcher checked the alert and found it untrue from its
 // side (the agent answers it), so nothing went out — on purpose.
 type WatchdogSendResult struct {
-	Sent   bool   `json:"sent"`
-	Reason string `json:"reason,omitempty"`
+	Failed     int    `json:"failed,omitempty"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	Sent       bool   `json:"sent"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // WatchdogPeer is one fleet member a watcher keeps an eye on.
 type WatchdogPeer struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Host string `json:"host"` // Tailscale IPv4
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Host      string `json:"host"` // host probe
+	WireGuard bool   `json:"wireguard,omitempty"`
+	TailnetIP string `json:"tailnet_ip,omitempty"`
 	// AgentPort is where the peer's agent answers liveness probes from other
 	// agents (see agent/liveness.go). Zero means DefaultAgentPort.
 	AgentPort int `json:"agent_port,omitempty"`
@@ -84,6 +97,7 @@ type AgentLiveness struct {
 // WatchdogConfig is pushed by the backend to the elected watchers. Disabled
 // agents keep the file but never act on it.
 type WatchdogConfig struct {
+	Revision  string          `json:"revision,omitempty"`
 	Enabled   bool            `json:"enabled"`
 	Role      string          `json:"role"` // primary | secondary | ""
 	SelfID    string          `json:"self_id"`
@@ -104,41 +118,85 @@ type WatchdogStatus struct {
 	Webhooks int    `json:"webhooks"`
 }
 
-var webhookHTTP = &http.Client{Timeout: 10 * time.Second}
+// Never forward webhook credentials or the notification on redirects.
+var webhookHTTP = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
 
-// ValidateWebhookTarget rejects kinds the sender does not know and targets
-// with nowhere to send to.
+var topicName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func NormalizeWebhookTarget(t WebhookTarget) WebhookTarget {
+	t.Kind = strings.ToLower(strings.TrimSpace(t.Kind))
+	t.URL = strings.TrimSpace(t.URL)
+	t.ChatID = strings.TrimSpace(t.ChatID)
+	t.NtfyToken = strings.TrimSpace(t.NtfyToken)
+	if t.Kind != WebhookTelegram {
+		t.ChatID = ""
+	}
+	if t.Kind != WebhookNtfy {
+		t.NtfyToken = ""
+	}
+	return t
+}
+
 func ValidateWebhookTarget(t WebhookTarget) error {
+	t = NormalizeWebhookTarget(t)
 	switch t.Kind {
 	case WebhookDiscord, WebhookNtfy:
-		if strings.TrimSpace(t.URL) == "" {
-			return fmt.Errorf("%s needs a URL", t.Kind)
+		u, err := url.Parse(t.URL)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Fragment != "" {
+			return fmt.Errorf("%s needs a valid http(s) URL", t.Kind)
 		}
-		if !strings.HasPrefix(t.URL, "https://") && !strings.HasPrefix(t.URL, "http://") {
-			return fmt.Errorf("%s URL must start with http(s)://", t.Kind)
+		if t.Kind == WebhookNtfy {
+			topic := u.Path[strings.LastIndex(u.Path, "/")+1:]
+			if !topicName.MatchString(topic) || (strings.EqualFold(u.Hostname(), "ntfy.sh") && u.Path != "/"+topic) {
+				return errors.New("ntfy needs a topic URL ending with a topic name")
+			}
+			if strings.ContainsAny(t.NtfyToken, " \t\r\n") || (u.User != nil && t.NtfyToken != "") {
+				return errors.New("invalid or conflicting ntfy credentials")
+			}
+		}
+		if (t.NtfyToken != "" || u.User != nil) && u.Scheme != "https" {
+			return errors.New("credentials require HTTPS")
 		}
 	case WebhookTelegram:
-		if strings.TrimSpace(t.URL) == "" || strings.TrimSpace(t.ChatID) == "" {
-			return fmt.Errorf("telegram needs a bot token and a chat id")
+		if t.URL == "" || strings.ContainsAny(t.URL, "/?#% \t\r\n") || t.ChatID == "" {
+			return errors.New("telegram needs a bot token and a chat id")
 		}
 	default:
-		return fmt.Errorf("unknown webhook kind %q", t.Kind)
+		return errors.New("unknown webhook kind")
 	}
 	return nil
 }
 
-// SendWebhook delivers one message to one target.
 func SendWebhook(t WebhookTarget, msg WebhookMessage) error {
+	t = NormalizeWebhookTarget(t)
+	if err := ValidateWebhookTarget(t); err != nil {
+		return err
+	}
 	switch t.Kind {
 	case WebhookDiscord:
 		return sendDiscord(t.URL, msg)
 	case WebhookNtfy:
-		return sendNtfy(t.URL, msg)
-	case WebhookTelegram:
-		return sendTelegram(t.URL, t.ChatID, msg)
+		return sendNtfy(t, msg)
 	default:
-		return fmt.Errorf("unknown webhook kind %q", t.Kind)
+		return sendTelegram(t.URL, t.ChatID, msg)
 	}
+}
+
+// Stay within provider limits even when a client counts emoji as two units.
+func clipWebhook(s string, limit int) string {
+	used, end := 0, 0
+	for i, r := range s {
+		if used < limit {
+			end = i
+		}
+		used += utf16.RuneLen(r)
+		if used > limit {
+			return s[:end] + "…"
+		}
+	}
+	return s
 }
 
 func discordColor(sev string) int {
@@ -156,13 +214,13 @@ func sendDiscord(url string, msg WebhookMessage) error {
 	payload := map[string]any{
 		"username": "Beacle",
 		"embeds": []map[string]any{
-			{"title": msg.Title, "description": msg.Body, "color": discordColor(msg.Severity)},
+			{"title": clipWebhook(msg.Title, 256), "description": clipWebhook(msg.Body, 4096), "color": discordColor(msg.Severity)},
 		},
 	}
-	return postJSON(url, payload, nil)
+	return postJSON(url, payload)
 }
 
-func sendNtfy(url string, msg WebhookMessage) error {
+func sendNtfy(t WebhookTarget, msg WebhookMessage) error {
 	prio := "default"
 	tags := "white_check_mark"
 	switch msg.Severity {
@@ -173,54 +231,74 @@ func sendNtfy(url string, msg WebhookMessage) error {
 		prio = "high"
 		tags = "warning"
 	}
-	req, err := http.NewRequest("POST", url, strings.NewReader(msg.Body))
+	req, err := http.NewRequest("POST", t.URL, strings.NewReader(msg.Body))
 	if err != nil {
-		return err
+		return errors.New("invalid ntfy URL")
 	}
-	req.Header.Set("Title", msg.Title)
+	if t.NtfyToken != "" {
+		req.Header.Set("Authorization", "Bearer "+t.NtfyToken)
+	}
+	req.Header.Set("Title", mime.BEncoding.Encode("UTF-8", strings.Join(strings.Fields(msg.Title), " ")))
 	req.Header.Set("Priority", prio)
 	req.Header.Set("Tags", tags)
-	resp, err := webhookHTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ntfy: http %d", resp.StatusCode)
-	}
-	return nil
+	return doWebhook(req)
 }
 
 func sendTelegram(token, chatID string, msg WebhookMessage) error {
 	url := "https://api.telegram.org/bot" + token + "/sendMessage"
 	payload := map[string]any{
-		"chat_id":    chatID,
-		"text":       msg.Title + "\n" + msg.Body,
-		"parse_mode": "HTML",
+		"chat_id": chatID,
+		"text":    clipWebhook(msg.Title+"\n"+msg.Body, 4096),
 	}
-	return postJSON(url, payload, nil)
+	return postJSON(url, payload)
 }
 
-func postJSON(url string, payload any, headers map[string]string) error {
+func postJSON(url string, payload any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	req, err := http.NewRequest("POST", url, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return errors.New("invalid webhook URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
+	return doWebhook(req)
+}
+
+// Only the status code crosses the tunnel. Provider bodies and url.Error
+// can both contain the full secret URL, even on failed DNS lookups.
+type WebhookHTTPError int
+
+func (e WebhookHTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d %s", int(e), http.StatusText(int(e)))
+}
+
+func doWebhook(req *http.Request) error {
 	resp, err := webhookHTTP.Do(req)
 	if err != nil {
-		return err
+		var dns *net.DNSError
+		var n net.Error
+		switch {
+		case errors.As(err, &n) && n.Timeout():
+			return errors.New("webhook timed out")
+		case errors.As(err, &dns):
+			return errors.New("webhook DNS lookup failed")
+		default:
+			return errors.New("webhook connection failed")
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook: http %d", resp.StatusCode)
+		return WebhookHTTPError(resp.StatusCode)
 	}
 	return nil
+}
+
+type WatchdogTest struct {
+	Targets []WebhookTarget `json:"targets"`
+}
+
+func WebhookTestMessage() WebhookMessage {
+	return WebhookMessage{Title: "Beacle test notification", Body: "This destination received a test from Beacle.", Severity: "info"}
 }

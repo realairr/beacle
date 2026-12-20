@@ -21,6 +21,7 @@ type wsAgent struct {
 	conn        *websocket.Conn
 	mu          sync.Mutex
 	sends       []shared.WebhookMessage
+	reply       func(*shared.AgentCommand) (int, json.RawMessage)
 }
 
 func (a *wsAgent) dial(t *testing.T, base string) {
@@ -66,6 +67,7 @@ func (a *wsAgent) serve(conn *websocket.Conn) {
 		if msg.Type != shared.AgentWSCommand || msg.Command == nil {
 			continue
 		}
+		status := 200
 		body := json.RawMessage(`{"ok":true}`)
 		if msg.Command.Path == "/api/watchdog/send" {
 			var wm shared.WebhookMessage
@@ -75,8 +77,11 @@ func (a *wsAgent) serve(conn *websocket.Conn) {
 			a.mu.Unlock()
 			body = json.RawMessage(`{"sent":true}`)
 		}
+		if a.reply != nil {
+			status, body = a.reply(msg.Command)
+		}
 		_ = conn.WriteJSON(shared.AgentWSMessage{Type: shared.AgentWSCommandResult, Result: &shared.AgentCommandResult{
-			RequestID: msg.Command.RequestID, StatusCode: 200, Body: body,
+			RequestID: msg.Command.RequestID, StatusCode: status, Body: body,
 		}})
 	}
 }
