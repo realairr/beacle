@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.3.0 — 2026-12-20
+
+### Fixed
+
+- **Webhook tokens leaking into logs** — Discord, Telegram and ntfy
+  secrets are no longer written to logs and are masked in Settings.
+- **Broken messages** — Telegram text is HTML-escaped, Discord
+  messages are trimmed to its length limit, ntfy titles are encoded
+  correctly and ntfy access tokens are supported.
+- **Redirects** — webhook delivery refuses HTTP redirects.
+- **Watchdog failover** — the standby watchdog takes over after 3
+  failed checks, confirms the configuration before sending, and
+  `watchdog.json` is written atomically.
+- **Partial failures** — one dead target no longer hides the others;
+  every target is tried in parallel and failures are reported per
+  target.
+
+### Added
+
+- **"Back to normal" notices** are sent from an open panel too.
+- **Test before save** — Settings sends a test message with the
+  current draft without saving it (all 8 languages).
+- **Liveness checks** for Tailscale/WireGuard tunnels and IPv6 hosts
+  (`ping6`).
+- Proxy editors (Caddy, Traefik, HAProxy, Envoy), cron editing and
+  optional WireGuard UDP ports, merged since 2.2.14.
+
+### Upgrade note
+
+Update the panel first, then the agents. Agents running the
+watchdog need 2.3.0 to get the new failover behaviour.
 ## 2.2.14 — 2026-12-12
 
 ### Fixed
