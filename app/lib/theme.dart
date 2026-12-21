@@ -19,6 +19,9 @@ class BeaclePalette {
   final Color text, textDim, accent, ok, warn, err;
   final Color panel, panelBorder, card, cardBorder;
 
+  /// The open tab in the sidebar.
+  final Color selected, onSelected;
+
   /// Drop shadows under popups.
   final Color shadow;
 
@@ -47,6 +50,8 @@ class BeaclePalette {
     required this.panelBorder,
     required this.card,
     required this.cardBorder,
+    required this.selected,
+    required this.onSelected,
     required this.shadow,
     required this.mapLand,
     required this.mapCoast,
@@ -80,9 +85,11 @@ class BeaclePalette {
     warn: Color(0xFFFBBF24),
     err: Color(0xFFF87171),
     panel: Color(0xFF0A0A0B),
-    panelBorder: Color(0xFF1A1A1C),
+    panelBorder: Color(0xFF1F1F23),
     card: Color(0xFF111113),
     cardBorder: Color(0xFF1F1F23),
+    selected: Color(0xFF36363D),
+    onSelected: Color(0xFFF4F4F5),
     shadow: Color(0x8A000000),
     mapLand: Color(0xFF111111),
     mapCoast: Color(0xFF555555),
@@ -120,6 +127,8 @@ class BeaclePalette {
     panelBorder: Color(0xFFD4D8DE),
     card: Color(0xFFF2F3F5),
     cardBorder: Color(0xFFD9DDE3),
+    selected: Color(0xFFCDD2D9),
+    onSelected: Color(0xFF22272E),
     shadow: Color(0x2E1B2330),
     mapLand: Color(0xFFCCD1D8),
     mapCoast: Color(0xFF9AA2AD),
@@ -165,6 +174,8 @@ class BeacleColors {
   static Color get panelBorder => _p.panelBorder;
   static Color get card => _p.card;
   static Color get cardBorder => _p.cardBorder;
+  static Color get selected => _p.selected;
+  static Color get onSelected => _p.onSelected;
 
   static Color statusColor(String status) {
     switch (status) {

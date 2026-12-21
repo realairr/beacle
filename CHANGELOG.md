@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.5 (unreleased)
+
+### Changed
+
+- **New window layout** — the top bar, the sidebar and the content sit on
+  separate tiles, the Beacle icon replaces the spaced-out wordmark and the
+  open tab is highlighted as a solid pill.
+
+### Fixed
+
+- **Servers at 1280 px** — the disk and network panels no longer overflow;
+  the detail panels go two per row in narrow windows.
+
 ## 2.3.0 — 2026-12-20
 
 ### Fixed

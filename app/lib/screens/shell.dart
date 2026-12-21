@@ -349,22 +349,25 @@ class AppShellState extends State<AppShell> {
         backgroundColor: BeacleColors.bg,
         body: Stack(
           children: [
-            Row(
+            Column(
+              children: [
+                Container(
+                  margin: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                  decoration: _tile(),
+                  child: _buildTopBar(state),
+                ),
+                Expanded(
+                  child: Row(
               children: [
                 _buildSidebar(state),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.all(8),
+                    padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
                     child: Container(
                       clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(
-                        color: BeacleColors.panel,
-                        borderRadius: BorderRadius.circular(BeacleRadius.panel),
-                        border: Border.all(color: BeacleColors.panelBorder),
-                      ),
+                      decoration: _tile(),
                       child: Column(
                         children: [
-                          _buildTopBar(state),
                           if (state.connected && !state.internetUp) _buildNoInternetBanner(state),
                           if (state.availableUpdate != null) _buildUpdateBanner(state),
                           if (state.rejoin.isNotEmpty && !state.viewerOnly) _buildRejoinBanner(state),
@@ -376,15 +379,18 @@ class AppShellState extends State<AppShell> {
                   ),
                 ),
               ],
+                  ),
+                ),
+              ],
             ),
             if (alertsOpen)
               Positioned(
-                top: 66,
+                top: 68,
                 right: 20,
                 child: AlertsPanel(onClose: () => setState(() => alertsOpen = false)),
               ),
             Positioned(
-              top: 72,
+              top: 74,
               right: 20,
               child: IgnorePointer(
                 child: Column(
@@ -456,23 +462,23 @@ class AppShellState extends State<AppShell> {
     );
   }
 
+  /// The top bar, the sidebar and the content each sit on a tile of their own.
+  BoxDecoration _tile() => BoxDecoration(
+        color: BeacleColors.panel,
+        borderRadius: BorderRadius.circular(BeacleRadius.panel),
+        border: Border.all(color: BeacleColors.panelBorder),
+      );
+
   Widget _buildSidebar(AppState state) {
     return Container(
       width: 200,
-      decoration: BoxDecoration(
-        color: BeacleColors.surface.withValues(alpha: 0.72),
-        border: Border(right: BorderSide(color: BeacleColors.border.withValues(alpha: 0.6))),
-      ),
+      margin: const EdgeInsets.all(8),
+      clipBehavior: Clip.antiAlias,
+      decoration: _tile(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(20, 22, 20, 28),
-            child: Text(
-              'BEACLE',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, letterSpacing: 4, color: BeacleColors.text),
-            ),
-          ),
+          const SizedBox(height: 8),
           for (var i = 0; i < items.length; i++)
             if (i != _tabSettings && !_hidden(state, items[i].$2))
               Padding(
@@ -747,12 +753,24 @@ class AppShellState extends State<AppShell> {
   Widget _buildTopBar(AppState state) {
     return Container(
       height: 56,
-      padding: const EdgeInsets.only(left: 24, right: 14),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: BeacleColors.border.withValues(alpha: 0.5))),
-      ),
+      padding: const EdgeInsets.only(right: 14),
       child: Row(
         children: [
+          // As wide as the sidebar tile, so the title lines up with the content.
+          SizedBox(
+            width: 200,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 18),
+              child: Row(children: [
+                Image.asset('assets/icon.png', width: 30, height: 30, filterQuality: FilterQuality.medium),
+                const SizedBox(width: 10),
+                Text('Beacle',
+                    style: TextStyle(
+                        fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.3, color: BeacleColors.text)),
+              ]),
+            ),
+          ),
+          const SizedBox(width: 24),
           Text(_label(context, index),
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.2)),
           const SizedBox(width: 24),
@@ -843,18 +861,15 @@ class _NavItemState extends State<_NavItem> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
             color: widget.selected
-                ? BeacleColors.glassHi
+                ? BeacleColors.selected
                 : _hover
                     ? BeacleColors.hover
                     : Colors.transparent,
             borderRadius: BorderRadius.circular(8),
-            border: widget.selected ? Border.all(color: BeacleColors.borderGlow) : null,
-            boxShadow:
-                widget.selected ? [BoxShadow(color: BeacleColors.glow.withValues(alpha: 0.06), blurRadius: 12)] : null,
           ),
           child: Row(
             children: [
-              Icon(widget.icon, size: 16, color: widget.selected ? BeacleColors.text : BeacleColors.textDim),
+              Icon(widget.icon, size: 16, color: widget.selected ? BeacleColors.onSelected : BeacleColors.textDim),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -862,7 +877,7 @@ class _NavItemState extends State<_NavItem> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: widget.selected ? FontWeight.w500 : FontWeight.w400,
-                    color: widget.selected ? BeacleColors.text : BeacleColors.textDim,
+                    color: widget.selected ? BeacleColors.onSelected : BeacleColors.textDim,
                   ),
                 ),
               ),

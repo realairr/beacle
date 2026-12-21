@@ -531,6 +531,7 @@ void main() {
       await settle();
     }
 
+    await tester.runAsync(() => precacheImage(const AssetImage('assets/icon.png'), tester.element(find.byType(AppShell))));
     await shot('overview');
     await scrollDown();
     await shot('overview-activity');
