@@ -332,7 +332,7 @@ class _ServerStats extends StatelessWidget {
               Text(context.l.f('srvUpdated', {'ago': context.l.ago(vps.lastSeen)}),
                   style: TextStyle(fontSize: 11, color: BeacleColors.textDim)),
             ]),
-            Wrap(spacing: 8, runSpacing: 8, children: [
+            Wrap(spacing: 6, runSpacing: 6, children: [
               PluginServerActions(vpsId: vps.id),
               SmallButton(context.l.t('sshConnectButton'),
                   icon: Icons.terminal, onPressed: vps.online ? () => AppShell.of(context).openTerminal(vps.id) : null),
@@ -396,11 +396,10 @@ class _ServerStats extends StatelessWidget {
         ],
 
         const SizedBox(height: 12),
+        // Four panels side by side need about 1000 px; narrower, they overflowed.
         if (shown('server.details'))
-        IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+        LayoutBuilder(builder: (context, constraints) {
+          final panels = <Widget>[
               Expanded(
                 child: PanelCard(
                   expand: true,
@@ -425,7 +424,6 @@ class _ServerStats extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
               Expanded(
                 child: PanelCard(
                   expand: true,
@@ -452,7 +450,6 @@ class _ServerStats extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
               Expanded(
                 child: PanelCard(
                   expand: true,
@@ -467,7 +464,6 @@ class _ServerStats extends StatelessWidget {
                   ]),
                 ),
               ),
-              const SizedBox(width: 12),
               Expanded(
                 child: PanelCard(
                   expand: true,
@@ -490,9 +486,25 @@ class _ServerStats extends StatelessWidget {
                   ]),
                 ),
               ),
+          ];
+          final perRow = constraints.maxWidth < 1000 ? 2 : 4;
+          return Column(children: [
+            for (var i = 0; i < panels.length; i += perRow) ...[
+              if (i > 0) const SizedBox(height: 12),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var j = i; j < i + perRow; j++) ...[
+                      if (j > i) const SizedBox(width: 12),
+                      panels[j],
+                    ],
+                  ],
+                ),
+              ),
             ],
-          ),
-        ),
+          ]);
+        }),
         PluginSlot(
           slot: 'server.section',
           vpsId: vps.id,

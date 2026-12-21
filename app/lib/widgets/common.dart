@@ -144,8 +144,13 @@ class MetricBar extends StatelessWidget {
       children: [
         Row(
           children: [
-            Text(label, style: TextStyle(fontSize: 12, color: BeacleColors.textDim)),
-            const Spacer(),
+            Expanded(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: BeacleColors.textDim)),
+            ),
+            const SizedBox(width: 8),
             Text(detail ?? '${percent.toStringAsFixed(0)}%', style: const TextStyle(fontSize: 12)),
           ],
         ),
