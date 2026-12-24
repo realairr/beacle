@@ -187,6 +187,10 @@ func networkPorts(col Collector) ([]shared.NetPort, error) {
 		containers = col.Docker().Containers
 	}
 	v6 := ipv6Hole(st)
+	var chains []nftChain
+	if st.Backend == fwBackendNFT && fwErr == nil {
+		chains, fwErr = nftInput()
+	}
 	for i := range ports {
 		p := &ports[i]
 		for _, n := range st.ProtectedPorts {
@@ -201,6 +205,16 @@ func networkPorts(col Collector) ([]shared.NetPort, error) {
 		}
 		if fwErr != nil {
 			st = shared.FirewallStatus{Backend: st.Backend, Enabled: true, Rules: []shared.FirewallRule{{Action: "other", Raw: fwErr.Error()}}}
+		}
+		if chains != nil {
+			four, six := *p, *p
+			nftReach(&four, chains, false)
+			nftReach(&six, chains, true)
+			*p = four
+			if four.Reach != "internet" && four.Reach != "server" && six.Reach == "internet" && publicIPv6() && listensPublicV6(p.Addresses) {
+				p.Reach, p.Why, p.Detail = "internet", "ipv6", ""
+			}
+			continue
 		}
 		portReach(p, st)
 		if v6 && p.Reach != "internet" && p.Reach != "server" && listensPublicV6(p.Addresses) {
@@ -307,7 +321,7 @@ func dockerReach(p *shared.NetPort) {
 var (
 	plainPortRe = regexp.MustCompile(`^[0-9:,-]*$`)
 	// Conditions the firewall listing does not break out into fields.
-	fwConditionRe = regexp.MustCompile(` ! | -d | --sport| -m (limit|recent|set|mac|owner|connlimit|hashlimit|time) `)
+	fwConditionRe = regexp.MustCompile(` ! | -d | \(more conditions\) | --sport| -m (limit|recent|set|mac|owner|connlimit|hashlimit|time) `)
 	fwStateRe     = regexp.MustCompile(` --(ct)?state \S+`)
 )
 
@@ -396,12 +410,40 @@ func portReach(p *shared.NetPort, st shared.FirewallStatus) {
 // knownChain: chains of programs that only block, or only let in their own
 // traffic, and so do not open a port.
 func knownChain(raw string) bool {
-	for _, c := range []string{"-j ts-", "-j f2b-", "-j DOCKER", "-j LIBVIRT_", "-j LOG", "-j NFLOG", "-j CONNMARK", "-j MARK"} {
+	for _, c := range []string{"-j ts-", "-j f2b-", "-j DOCKER", "-j LIBVIRT_", "-j LOG", "-j NFLOG", "-j CONNMARK", "-j MARK", nftNoVerdict} {
 		if strings.Contains(raw, c) {
 			return true
 		}
 	}
 	return false
+}
+
+// nftReach puts together what the chains say: each of them has to let a
+// connection in. v6 picks which of the two internets is asked about.
+func nftReach(p *shared.NetPort, chains []nftChain, v6 bool) {
+	other := "ip6"
+	if v6 {
+		other = "ip"
+	}
+	order := []string{"internet", "some", "unknown", "nobody"}
+	best := *p
+	best.Reach, best.Why = "internet", "no_firewall"
+	for _, c := range chains {
+		if c.family == other {
+			continue
+		}
+		q := *p
+		portReach(&q, shared.FirewallStatus{Backend: fwBackendNFT, Enabled: true, DefaultIncoming: c.policy, Rules: c.rules})
+		if q.Reach == "server" || q.Why == "address" {
+			*p = q
+			return
+		}
+		worse := slices.Index(order, q.Reach) > slices.Index(order, best.Reach)
+		if worse || best.Why == "no_firewall" || (q.Reach == best.Reach && q.Why == "rule") {
+			best = q
+		}
+	}
+	*p = best
 }
 
 func listensPublicV6(addrs []string) bool {
@@ -420,15 +462,19 @@ func ipv6Hole(st shared.FirewallStatus) bool {
 	if st.Backend != fwBackendIptables {
 		return false
 	}
-	addrs, _ := net.InterfaceAddrs()
-	if !slices.ContainsFunc(addrs, func(a net.Addr) bool {
-		p, err := netip.ParsePrefix(a.String())
-		return err == nil && p.Addr().Is6() && publicAddr(p.Addr())
-	}) {
+	if !publicIPv6() {
 		return false
 	}
 	out, err := runCmd(5*time.Second, "ip6tables", "-S", "INPUT")
 	return err == nil && !iptablesFilters(out)
+}
+
+func publicIPv6() bool {
+	addrs, _ := net.InterfaceAddrs()
+	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		p, err := netip.ParsePrefix(a.String())
+		return err == nil && p.Addr().Is6() && publicAddr(p.Addr())
+	})
 }
 
 // --- connections -----------------------------------------------------------------

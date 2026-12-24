@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -23,7 +22,7 @@ func FuzzParsers(f *testing.F) {
 		"Listing...\nnginx/jammy-updates 1.18.0-6ubuntu14.4 amd64 [upgradable from: 1.18.0-6ubuntu14.3]",
 		"  PID %CPU %MEM COMMAND\n    1  0.0  0.1 /sbin/init splash",
 		"8000-8100", "22,80,443", "http://10.0.0.2:3000",
-		`{"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":22}},{"accept":null}]}`,
+		`{"nftables":[{"chain":{"family":"inet","table":"filter","name":"input","hook":"input","policy":"drop"}},{"rule":{"family":"inet","table":"filter","chain":"input","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":{"set":[22,{"range":[80,90]}]}}},{"accept":null}]}}]}`,
 		"# beacle-managed {\"name\":\"x\"}\nexample.com {\n}\n",
 	} {
 		f.Add(seed)
@@ -39,8 +38,8 @@ func FuzzParsers(f *testing.F) {
 		parseFwRichRule(s)
 		parseIptablesRules(s)
 		parseIptablesLine(s, 1)
-		if json.Valid([]byte(s)) {
-			parseNftRule(json.RawMessage(s))
+		if chains, err := parseNft([]byte(s)); err == nil {
+			nftFilters(chains)
 		}
 		parseHexAddr(s)
 		splitListenAddr(s)

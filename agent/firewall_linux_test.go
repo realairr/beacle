@@ -42,3 +42,12 @@ func TestActiveFirewallDetection(t *testing.T) {
 		t.Error("other programs' chains are not a firewall the user set up")
 	}
 }
+
+func TestSSHSessionPortIsOurs(t *testing.T) {
+	out := `Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+0      0          10.0.0.2:2222   203.0.113.7:50066 users:(("sshd",pid=1,fd=4))
+0      0          10.0.0.2:443    203.0.113.8:50067 users:(("caddy",pid=2,fd=4))`
+	if got := parseSSHSessionPorts(out); len(got) != 1 || got[0] != 2222 {
+		t.Errorf("got %v, want the port on this server", got)
+	}
+}

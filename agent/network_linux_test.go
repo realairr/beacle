@@ -3,6 +3,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"beacle/shared"
@@ -113,5 +114,60 @@ func TestFirewallProfiles(t *testing.T) {
 	}
 	if ports, proto = parseFwService("ssh\n  ports: 22/tcp\n  protocols: \n", "ssh"); ports != "22" || proto != "tcp" {
 		t.Fatalf("firewalld: %q %q", ports, proto)
+	}
+}
+
+// Real `nft --json` shapes: Fail2Ban's own table, and a firewall as the nft
+// wiki writes it.
+func TestNftReach(t *testing.T) {
+	chain := func(table, policy string) string {
+		return `{"chain":{"family":"inet","table":"` + table + `","name":"input","handle":1,"type":"filter","hook":"input","prio":0,"policy":"` + policy + `"}}`
+	}
+	rule := func(table, expr string) string {
+		return `{"rule":{"family":"inet","table":"` + table + `","chain":"input","handle":4,"expr":[` + expr + `]}}`
+	}
+	match := func(left, right string) string {
+		return `{"match":{"op":"==","left":{` + left + `},"right":` + right + `}}`
+	}
+	tcp := func(right string) string { return match(`"payload":{"protocol":"tcp","field":"dport"}`, right) }
+	from := func(right string) string { return match(`"payload":{"protocol":"ip","field":"saddr"}`, right) }
+	const accept, drop = `{"accept":null}`, `{"drop":null}`
+	f2b := []string{chain("f2b-table", "accept"), rule("f2b-table", tcp("22")+","+from(`"@addr-set-sshd"`)+`,{"reject":{"type":"icmp"}}`)}
+	base := []string{chain("filter", "drop"),
+		rule("filter", `{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":["established","related"]}},`+accept),
+		rule("filter", match(`"meta":{"key":"iifname"}`, `"lo"`)+","+accept),
+		rule("filter", match(`"payload":{"protocol":"icmp","field":"type"}`, `"echo-request"`)+","+accept)}
+	with := func(l []string, more ...string) []string { return append(append([]string{}, l...), more...) }
+
+	for _, c := range []struct {
+		name    string
+		objects []string
+		filters bool
+		reach   string
+	}{
+		{"only Fail2Ban", f2b, false, "internet"},
+		{"nothing opens it", base, true, "nobody"},
+		{"in a set of ports", with(base, rule("filter", tcp(`{"set":[80,22]}`)+","+accept)), true, "internet"},
+		{"other ports", with(base, rule("filter", tcp(`{"set":[80,{"range":[8000,8100]}]}`)+","+accept)), true, "nobody"},
+		{"from one network", with(base, rule("filter", from(`{"prefix":{"addr":"10.0.0.0","len":8}}`)+","+tcp("22")+","+accept)), true, "some"},
+		{"condition we do not read", with(base, rule("filter", `{"limit":{"rate":5}},`+tcp("22")+","+accept)), true, "unknown"},
+		{"negated", with(base, rule("filter", `{"match":{"op":"!=","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":80}},`+accept)), true, "unknown"},
+		{"jump to a chain of their own", with(base, rule("filter", `{"jump":{"target":"mine"}}`)), true, "unknown"},
+		{"only counts", with(base, rule("filter", tcp("22")+`,{"counter":{"packets":1,"bytes":1}}`)), true, "nobody"},
+		{"every chain has to agree", with(f2b, with(base, rule("filter", tcp("22")+","+accept))...), true, "internet"},
+		{"a second chain drops it", with(base, rule("filter", tcp("22")+","+accept), chain("mine", "accept"), rule("mine", tcp("22")+","+drop)), true, "nobody"},
+	} {
+		chains, err := parseNft([]byte(`{"nftables":[{"metainfo":{"version":"1.0.9"}},` + strings.Join(c.objects, ",") + `]}`))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := nftFilters(chains); got != c.filters {
+			t.Errorf("%s: counts as a firewall = %v", c.name, got)
+		}
+		p := shared.NetPort{Port: 22, Protocol: "tcp", Addresses: []string{"0.0.0.0"}}
+		nftReach(&p, chains, false)
+		if p.Reach != c.reach {
+			t.Errorf("%s: %s (%s), want %s", c.name, p.Reach, p.Why, c.reach)
+		}
 	}
 }

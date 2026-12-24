@@ -76,8 +76,8 @@ func firewallActive(backend string) bool {
 		out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
 		return err == nil && iptablesFilters(out)
 	case fwBackendNFT:
-		var st shared.FirewallStatus
-		return nftStatus(&st) == nil && len(st.Rules) > 0
+		chains, err := nftInput()
+		return err == nil && nftFilters(chains)
 	}
 	return false
 }
@@ -278,8 +278,12 @@ func sshdSessionPorts() []int {
 	if err != nil {
 		return nil
 	}
+	return parseSSHSessionPorts(string(raw))
+}
+
+func parseSSHSessionPorts(out string) []int {
 	set := map[int]bool{}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		if !strings.Contains(line, `"sshd"`) && !strings.Contains(line, "sshd,") {
 			continue
 		}
@@ -287,16 +291,17 @@ func sshdSessionPorts() []int {
 		if len(fields) < 5 {
 			continue
 		}
-		_, port := splitListenAddr(fields[3])
+		// With a state filter ss leaves the state column out: ours, then theirs.
+		_, port := splitListenAddr(fields[2])
 		if port > 0 {
 			set[port] = true
 		}
 	}
-	var out []int
+	var ports []int
 	for p := range set {
-		out = append(out, p)
+		ports = append(ports, p)
 	}
-	return out
+	return ports
 }
 
 func (c *linuxCollector) protectedPorts() []int {
@@ -912,157 +917,231 @@ func iptablesDelete(id string) error {
 
 // --- nftables (read-only) ------------------------------------------------------------------
 
+// nftChain is one chain that filters incoming traffic. Unlike in iptables
+// there can be several, and a packet has to get through all of them.
+type nftChain struct {
+	family, table, name string
+	policy              string // "allow" or "deny"
+	rules               []shared.FirewallRule
+}
+
+func nftInput() ([]nftChain, error) {
+	out, err := runCmd(15*time.Second, "nft", "--json", "list", "ruleset")
+	if err != nil {
+		return nil, fmt.Errorf("nft: %v", err)
+	}
+	return parseNft([]byte(out))
+}
+
+func parseNft(out []byte) ([]nftChain, error) {
+	var doc struct {
+		Nftables []struct {
+			Chain *struct {
+				Family, Table, Name, Hook, Policy string
+			}
+			Rule *struct {
+				Family, Table, Chain string
+				Expr                 []map[string]any
+			}
+		}
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return nil, fmt.Errorf("nft parse: %v", err)
+	}
+	var chains []nftChain
+	for _, o := range doc.Nftables {
+		c := o.Chain
+		if c == nil || c.Hook != "input" || (c.Family != "ip" && c.Family != "ip6" && c.Family != "inet") {
+			continue
+		}
+		policy := "allow"
+		if c.Policy == "drop" {
+			policy = "deny"
+		}
+		chains = append(chains, nftChain{family: c.Family, table: c.Table, name: c.Name, policy: policy})
+	}
+	for _, o := range doc.Nftables {
+		if o.Rule == nil {
+			continue
+		}
+		for i := range chains {
+			if c := &chains[i]; c.family == o.Rule.Family && c.table == o.Rule.Table && c.name == o.Rule.Chain {
+				c.rules = append(c.rules, parseNftRule(o.Rule.Expr))
+			}
+		}
+	}
+	return chains, nil
+}
+
+// nftFilters reports whether somebody set nftables up as a firewall. The
+// tables Fail2Ban keeps its bans in do not count, nor do jumps to the chains
+// of other programs.
+func nftFilters(chains []nftChain) bool {
+	for _, c := range chains {
+		if c.policy == "deny" {
+			return true
+		}
+		if strings.HasPrefix(c.table, "f2b-") {
+			continue
+		}
+		for _, r := range c.rules {
+			if r.Action == "allow" || r.Action == "deny" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func nftStatus(st *shared.FirewallStatus) error {
 	st.Editable = false
 	st.Note = "nftables without an iptables wrapper: listing only, rules are managed outside Beacle"
-	out, err := runCmd(15*time.Second, "nft", "--json", "list", "ruleset")
-	if err != nil {
-		return fmt.Errorf("nft: %v", err)
+	chains, err := nftInput()
+	if err != nil || len(chains) == 0 {
+		return err
 	}
-	var doc struct {
-		Nftables []json.RawMessage `json:"nftables"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		return fmt.Errorf("nft parse: %v", err)
-	}
-	type chainKey struct{ family, table, name string }
-	inputChains := map[chainKey]string{}
-	for _, raw := range doc.Nftables {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			continue
-		}
-		chainRaw, ok := obj["chain"]
-		if !ok {
-			continue
-		}
-		var ch struct {
-			Family string `json:"family"`
-			Table  string `json:"table"`
-			Name   string `json:"name"`
-			Hook   string `json:"hook"`
-		}
-		if json.Unmarshal(chainRaw, &ch) != nil || ch.Hook != "input" {
-			continue
-		}
-		inputChains[chainKey{ch.Family, ch.Table, ch.Name}] = ch.Table + " " + ch.Name
-	}
-	if len(inputChains) == 0 {
-		return nil
-	}
+	st.Enabled = true
+	st.DefaultIncoming = "allow"
 	var names []string
-	for _, n := range inputChains {
-		names = append(names, n)
+	for _, c := range chains {
+		names = append(names, c.table+" "+c.name)
+		if c.policy == "deny" {
+			st.DefaultIncoming = "deny"
+		}
+		st.Rules = append(st.Rules, c.rules...)
 	}
 	sort.Strings(names)
 	st.BackendDetail = "input chains: " + strings.Join(names, ", ")
-	st.Enabled = true
-	for _, raw := range doc.Nftables {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			continue
-		}
-		ruleRaw, ok := obj["rule"]
-		if !ok {
-			continue
-		}
-		var header struct {
-			Family string `json:"family"`
-			Table  string `json:"table"`
-			Chain  string `json:"chain"`
-			Handle int    `json:"handle"`
-		}
-		if json.Unmarshal(ruleRaw, &header) != nil {
-			continue
-		}
-		if _, ok := inputChains[chainKey{header.Family, header.Table, header.Chain}]; !ok {
-			continue
-		}
-		st.Rules = append(st.Rules, parseNftRule(ruleRaw))
-	}
 	markProtectedRules(st)
 	return nil
 }
 
-func nftStr(v any) string {
+// nftUnread marks a rule with a condition this listing does not understand.
+const nftUnread = "(more conditions)"
+
+// nftValue writes the right side of a match: a value, a range, a network, a
+// named set or a list of these. ok is false for anything else.
+func nftValue(v any) (string, bool) {
 	switch t := v.(type) {
 	case string:
-		return t
+		return t, true
 	case float64:
-		return strconv.Itoa(int(t))
+		return strconv.Itoa(int(t)), true
+	case []any:
+		var parts []string
+		for _, e := range t {
+			s, ok := nftValue(e)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, ","), len(parts) > 0
+	case map[string]any:
+		if set, ok := t["set"]; ok {
+			return nftValue(set)
+		}
+		if r, ok := t["range"].([]any); ok && len(r) == 2 {
+			lo, ok1 := nftValue(r[0])
+			hi, ok2 := nftValue(r[1])
+			return lo + "-" + hi, ok1 && ok2
+		}
+		if p, ok := t["prefix"].(map[string]any); ok {
+			return fmt.Sprintf("%v/%v", p["addr"], p["len"]), true
+		}
 	}
-	return ""
+	return "", false
 }
 
-func parseNftRule(ruleRaw json.RawMessage) shared.FirewallRule {
-	r := shared.FirewallRule{Proto: "any", Action: "other", Raw: "complex rule"}
-	var rule struct {
-		Expr []map[string]any `json:"expr"`
-	}
-	if json.Unmarshal(ruleRaw, &rule) != nil {
-		return r
-	}
+func parseNftRule(expr []map[string]any) shared.FirewallRule {
+	r := shared.FirewallRule{Proto: "any", Action: "other"}
 	var desc []string
-	for _, e := range rule.Expr {
-		if _, ok := e["accept"]; ok {
-			r.Action = "allow"
-			desc = append(desc, "accept")
-			continue
-		}
-		if _, ok := e["drop"]; ok {
-			r.Action = "deny"
-			desc = append(desc, "drop")
-			continue
-		}
-		if rej, ok := e["reject"]; ok {
-			r.Action = "deny"
-			_ = rej
-			desc = append(desc, "reject")
-			continue
-		}
-		m, ok := e["match"].(map[string]any)
-		if !ok {
-			continue
-		}
-		left, _ := m["left"].(map[string]any)
-		payload, _ := left["payload"].(map[string]any)
-		if payload == nil {
-			continue
-		}
-		field, _ := payload["field"].(string)
-		proto, _ := payload["protocol"].(string)
-		switch field {
-		case "dport":
-			switch right := m["right"].(type) {
-			case float64:
-				r.Port = strconv.Itoa(int(right))
-			case string:
-				r.Port = right
-			case map[string]any:
-				if rng, ok := right["range"].([]any); ok && len(rng) == 2 {
-					r.Port = nftStr(rng[0]) + ":" + nftStr(rng[1])
+	verdict, unread := false, false
+	for _, e := range expr {
+		for kind, v := range e {
+			switch kind {
+			case "accept":
+				r.Action, verdict = "allow", true
+				desc = append(desc, "accept")
+			case "drop", "reject":
+				r.Action, verdict = "deny", true
+				desc = append(desc, kind)
+			case "jump", "goto":
+				verdict = true
+				t, _ := v.(map[string]any)
+				desc = append(desc, fmt.Sprintf("-j %v", t["target"]))
+			case "counter", "log", "comment":
+			case "match":
+				m, _ := v.(map[string]any)
+				text, ok := nftMatch(&r, m)
+				if !ok {
+					unread = true
+					continue
 				}
+				desc = append(desc, text)
+			default:
+				// vmap, queue, limit and the rest may let something in.
+				verdict, unread = true, true
 			}
-			if proto != "" {
-				r.Proto = proto
-			}
-			desc = append(desc, proto+" dport "+r.Port)
-		case "saddr":
-			switch right := m["right"].(type) {
-			case string:
-				r.Source = right
-			case map[string]any:
-				if pfx, ok := right["prefix"].(map[string]any); ok {
-					r.Source = fmt.Sprintf("%v/%v", pfx["addr"], pfx["len"])
-				}
-			}
-			desc = append(desc, "from "+r.Source)
 		}
 	}
-	if len(desc) > 0 {
-		r.Raw = strings.Join(desc, " ")
+	if !verdict {
+		desc = append(desc, nftNoVerdict)
 	}
+	if unread {
+		desc = append(desc, nftUnread)
+	}
+	r.Raw = strings.Join(desc, " ")
 	return r
+}
+
+// nftNoVerdict: the rule only counts or logs, and decides nothing.
+const nftNoVerdict = "(decides nothing)"
+
+// nftMatch reads one condition into the rule.
+func nftMatch(r *shared.FirewallRule, m map[string]any) (string, bool) {
+	op, _ := m["op"].(string)
+	val, ok := nftValue(m["right"])
+	if !ok || (op != "==" && op != "in") {
+		return "", false
+	}
+	left, _ := m["left"].(map[string]any)
+	if p, ok := left["payload"].(map[string]any); ok {
+		proto, _ := p["protocol"].(string)
+		switch field, _ := p["field"].(string); {
+		case field == "dport" && proto == "th":
+			r.Port = val
+			return "dport " + val, true
+		case field == "dport":
+			r.Port, r.Proto = val, proto
+			return proto + " dport " + val, true
+		case field == "saddr" && proto != "ether":
+			r.Source = val
+			return "from " + val, true
+		case field == "protocol" && !strings.Contains(val, ","):
+			r.Proto = val
+			return "proto " + val, true
+		case proto == "icmp" || proto == "icmpv6":
+			r.Proto = proto
+			return proto + " " + field + " " + val, true
+		}
+		return "", false
+	}
+	if t, ok := left["meta"].(map[string]any); ok {
+		switch key, _ := t["key"].(string); {
+		case key == "iifname" || key == "iif":
+			r.Interface = val
+			return "on " + val, true
+		case key == "l4proto" && !strings.Contains(val, ","):
+			r.Proto = val
+			return "proto " + val, true
+		}
+		return "", false
+	}
+	if t, ok := left["ct"].(map[string]any); ok && t["key"] == "state" {
+		return "--state " + strings.ToUpper(val), true
+	}
+	return "", false
 }
 
 // --- mutations ------------------------------------------------------------------------
