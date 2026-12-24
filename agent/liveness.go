@@ -14,8 +14,9 @@ import (
 	"beacle/shared"
 )
 
-// Liveness listener: the agent's only inbound socket. It answers one route,
-// AgentLivenessPath, so a fleet watcher can tell "this agent is dead" apart
+// Liveness listener: the agent's only inbound socket. It answers two routes:
+// DBReceivePath, a 404 unless the panel announced a backup from another
+// server, and AgentLivenessPath, so a fleet watcher can tell "this agent is dead" apart
 // from "the panel lost its tunnel to it" — the panel alone cannot, and it
 // used to page for every agent at once when its own connection blinked.
 //
@@ -31,13 +32,14 @@ type livenessServer struct {
 	srv    *http.Server
 	cfg    *Config
 	tunnel tunnelState
+	dbs    *dbManager
 }
 
 // runLiveness keeps the listener bound to the current Tailscale address,
 // rebinding when the address appears later (tailscaled starting after the
 // agent) or changes.
-func runLiveness(cfg *Config, tunnel tunnelState) {
-	l := &livenessServer{cfg: cfg, tunnel: tunnel}
+func runLiveness(cfg *Config, tunnel tunnelState, dbs *dbManager) {
+	l := &livenessServer{cfg: cfg, tunnel: tunnel, dbs: dbs}
 	for {
 		l.ensure()
 		time.Sleep(livenessRecheck)
@@ -86,6 +88,7 @@ func (l *livenessServer) ensure() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+shared.AgentLivenessPath, l.handle)
+	mux.HandleFunc(shared.DBReceivePath, l.dbs.receive)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 3 * time.Second,

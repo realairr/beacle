@@ -59,7 +59,7 @@ func main() {
 	// Deletes temporary SSH logins as they expire, including any left over
 	// from before a restart.
 	go tempLoginReaper()
-	api := &APIServer{cfg: cfg, col: col, proxy: proxy, upd: updater, files: &FileManager{root: defaultFilesRoot()}, plugins: plugins}
+	api := &APIServer{cfg: cfg, col: col, proxy: proxy, upd: updater, files: &FileManager{root: defaultFilesRoot()}, plugins: plugins, dbs: newDBManager(cfg)}
 	// Automatic updates are parked — see AutoUpdateLoop in updater.go. The agent
 	// only replaces its own binary when someone presses Update.
 	// go updater.AutoUpdateLoop()
@@ -68,6 +68,6 @@ func main() {
 	// Fleet watchdog: idle unless this agent is an elected watcher.
 	go runWatchdog(cfg, ws)
 	// Lets watchers check this agent is alive before paging about it.
-	go runLiveness(cfg, ws)
+	go runLiveness(cfg, ws, api.dbs)
 	ws.Run()
 }

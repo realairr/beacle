@@ -472,6 +472,8 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 		timeout = 3 * time.Minute // recursive deletes of big trees
 	case strings.HasPrefix(rest, "fs/"):
 		timeout = time.Minute // 1 MiB chunks over a slow uplink
+	case rest == "databases" || strings.HasPrefix(rest, "databases/"):
+		timeout = time.Minute // asks every database server on the machine
 	case isShellCommand:
 		timeout = 8 * time.Second // starting and reading status never wait for the command
 	}
@@ -520,6 +522,9 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(rest, "ssh/") {
 			detail = tempLoginUser(respBody) // the answer carries the password
 		}
+		if strings.HasPrefix(rest, "databases/") && ok {
+			detail = dbTarget(bodyBytes) // so do answers about database users
+		}
 		s.logAction(entry.VPS, r.Method+" "+path, detail, ok)
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -535,6 +540,17 @@ func tempLoginUser(resp []byte) string {
 		return ""
 	}
 	return l.User
+}
+
+// dbTarget names the database, user or file a databases/* request was about.
+func dbTarget(body []byte) string {
+	var req struct {
+		Name     string `json:"name"`
+		Database string `json:"database"`
+		Path     string `json:"path"`
+	}
+	_ = json.Unmarshal(body, &req)
+	return strings.TrimSpace(strings.Join([]string{req.Name, req.Database, req.Path}, " "))
 }
 
 // fsTarget names the file an fs/* request touched, for the action log.

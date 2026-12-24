@@ -339,6 +339,19 @@ func act(method, route string, body func(a mcpArgs) any) func(c *mcpCallCtx) (st
 	}
 }
 
+var dbEngineParam = mcpParam{Name: "engine", Type: "string", Desc: "Engine id from list_databases", Required: true}
+
+var dbAccessParams = []mcpParam{
+	dbEngineParam,
+	{Name: "name", Type: "string", Desc: "User name", Required: true},
+	{Name: "database", Type: "string", Desc: "Database name", Required: true},
+	{Name: "level", Type: "string", Desc: "What the user may do", Required: true, Enum: []string{shared.DBNone, shared.DBRead, shared.DBFull}},
+}
+
+func dbUserBody(a mcpArgs) any {
+	return shared.DBUserRequest{Name: a.str("name"), Access: []shared.DBGrant{{Database: a.str("database"), Level: a.str("level")}}}
+}
+
 func cronSpec(a mcpArgs) any {
 	return shared.CronEntrySpec{Minute: a.str("minute"), Hour: a.str("hour"), DayMonth: a.str("day_month"),
 		Month: a.str("month"), DayWeek: a.str("day_week"), Command: a.str("command")}
@@ -490,6 +503,48 @@ var mcpTools = []mcpTool{
 		{Name: "backend", Type: "string", Desc: "backend from the same firewall_status", Required: true},
 	}, Run: act("POST", "firewall/delete", func(a mcpArgs) any {
 		return shared.FirewallDeleteRequest{ID: a.str("id"), Backend: a.str("backend")}
+	})},
+
+	{Name: "list_databases", Group: "databases", Desc: "Database servers (PostgreSQL, MariaDB, MySQL) on a server, their backups and jobs. With engine: its databases, users and who has access to what.", Params: []mcpParam{
+		{Name: "engine", Type: "string", Desc: "Engine id from the list without it"},
+	}, Run: func(c *mcpCallCtx) (string, error) {
+		if c.args.str("engine") == "" {
+			return get("databases")(c)
+		}
+		return act("GET", "databases/engine/:engine", nil)(c)
+	}},
+	{Name: "create_database", Group: "databases", Write: true, Desc: "Create a database. new_user makes its owner too and returns the password, once.", Params: []mcpParam{
+		dbEngineParam,
+		{Name: "name", Type: "string", Desc: "Database name", Required: true},
+		{Name: "owner", Type: "string", Desc: "User who gets full access"},
+		{Name: "new_user", Type: "boolean", Desc: "Create that user"},
+	}, Run: act("POST", "databases/engine/:engine/databases", func(a mcpArgs) any {
+		return shared.DBCreateRequest{Name: a.str("name"), Owner: a.str("owner"), NewUser: a.flag("new_user")}
+	})},
+	{Name: "create_database_user", Group: "databases", Write: true, Desc: "Create a user with access to one database; returns the password, once.", Params: dbAccessParams,
+		Run: act("POST", "databases/engine/:engine/users", dbUserBody)},
+	{Name: "set_database_access", Group: "databases", Write: true, Desc: "Change what an existing user may do in a database.", Params: dbAccessParams,
+		Run: act("POST", "databases/engine/:engine/users/access", dbUserBody)},
+	{Name: "backup_database", Group: "databases", Write: true, Desc: "Start a backup to a file on the same server. Returns a job; list_databases shows how it goes.", Params: []mcpParam{
+		dbEngineParam,
+		{Name: "database", Type: "string", Desc: "Database name", Required: true},
+		{Name: "folder", Type: "string", Desc: "Default " + shared.DBBackupDir},
+	}, Run: act("POST", "databases/engine/:engine/backup", func(a mcpArgs) any {
+		return shared.DBBackupRequest{Database: a.str("database"), Dir: a.str("folder")}
+	})},
+	{Name: "restore_database", Group: "databases", Write: true, Desc: "Start a restore from a backup file on the server. With replace the database goes back to the backup (its current state is saved first); without it the data goes into a new database.", Params: []mcpParam{
+		dbEngineParam,
+		{Name: "path", Type: "string", Desc: "Backup path from list_databases", Required: true},
+		{Name: "database", Type: "string", Desc: "Database to replace, or the name of the new one", Required: true},
+		{Name: "replace", Type: "boolean", Desc: "Replace an existing database"},
+	}, Run: act("POST", "databases/engine/:engine/restore", func(a mcpArgs) any {
+		return shared.DBRestoreRequest{Path: a.str("path"), Database: a.str("database"), Replace: a.flag("replace")}
+	})},
+	{Name: "delete_database", Group: "databases", Write: true, Desc: "Delete a database. A backup is made first; without it nothing is deleted.", Params: []mcpParam{
+		dbEngineParam,
+		{Name: "name", Type: "string", Desc: "Database name", Required: true},
+	}, Run: act("POST", "databases/engine/:engine/databases/delete", func(a mcpArgs) any {
+		return map[string]string{"name": a.str("name")}
 	})},
 
 	{Name: "proxy_status", Group: "proxy", Desc: "The reverse proxy, its sites and certificates.", Run: get("proxy")},

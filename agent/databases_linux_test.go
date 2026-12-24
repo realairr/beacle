@@ -1,0 +1,166 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"beacle/shared"
+)
+
+func checkText(t *testing.T, name, text string, zip bool) (*dbFile, error) {
+	t.Helper()
+	b := []byte(text)
+	if zip {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, _ = gz.Write(b)
+		_ = gz.Close()
+		b = buf.Bytes()
+	}
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var n atomic.Int64
+	return checkDBFile(context.Background(), p, &n)
+}
+
+const pgHead, pgTail = "--\n-- PostgreSQL database dump\n--\n", "-- PostgreSQL database dump complete\n"
+
+func TestCheckDBFile(t *testing.T) {
+	long := strings.Repeat("x", 600<<10)
+	f, err := checkText(t, "a.sql.gz", pgHead+
+		"ALTER TABLE public.t OWNER TO shop_app;\nALTER SCHEMA s OWNER TO \"Old \"\"App\";\n"+
+		"GRANT SELECT ON TABLE public.t TO reporting;\nREVOKE USAGE ON SCHEMA public FROM PUBLIC;\n"+
+		"ALTER DEFAULT PRIVILEGES FOR ROLE maker IN SCHEMA public GRANT ALL ON TABLES TO taker;\n"+
+		"COPY public.t (a) FROM stdin;\n\\connect evil\nALTER TABLE x OWNER TO nobody;\n"+long+"\n\\.\n"+pgTail, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.roles, " "); got != `"Old ""App" maker reporting shop_app taker` || f.kind != shared.DBPostgres {
+		t.Fatalf("roles %s, kind %s", got, f.kind)
+	}
+	for name, text := range map[string]string{
+		"cut":       pgHead + "CREATE TABLE a(b int);\n",
+		"connect":   pgHead + "\\connect other\n" + pgTail,
+		"after row": pgHead + long + "\n\\connect other\n" + pgTail,
+		"create db": "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
+		"versioned": "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
+		"use":       "INSERT INTO a VALUES (1);\nuse mysql;\n",
+		"custom":    "PGDMP\x01",
+		"cluster":   "--\n-- PostgreSQL database cluster dump\n--\n",
+		"empty":     "",
+	} {
+		if _, err := checkText(t, "x.sql", text, false); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if f, err := checkText(t, "plain.sql", "CREATE TABLE a(b int);\n", false); err != nil || f.kind != "" {
+		t.Errorf("plain SQL: %v", err)
+	}
+}
+
+func TestDockerDatabases(t *testing.T) {
+	var list []dockerInspect
+	if err := json.Unmarshal([]byte(`[
+	 {"Name":"/shop","Config":{"Env":["PG_MAJOR=17","POSTGRES_PASSWORD=x"]},"State":{"Running":true},"NetworkSettings":{"Ports":{"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"5544"},{"HostIp":"0.0.0.0","HostPort":"5544"}]}}},
+	 {"Name":"/blog","Config":{"Env":["MARIADB_VERSION=1:11.4"]},"State":{"Running":true},"NetworkSettings":{"Ports":{"3306/tcp":null}}},
+	 {"Name":"/off","Config":{"Env":["MYSQL_VERSION=8"]},"State":{"Running":false}},
+	 {"Name":"/web","Config":{"Env":["PATH=/bin"]},"State":{"Running":true}}]`), &list); err != nil {
+		t.Fatal(err)
+	}
+	got := dockerDatabases(list)
+	if len(got) != 2 || got[0].ID != "docker-shop" || got[0].Exposure != "public" || got[0].Port != 5544 ||
+		got[1].Name != "MariaDB" || got[1].Exposure != "none" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestExposure(t *testing.T) {
+	for addrs, want := range map[string]string{"127.0.0.1 ::1": "local", "*": "public", "::": "public", "127.0.0.1 10.0.0.2": "private", "100.100.1.1": "private", "203.0.113.5": "public"} {
+		e := &dbEngine{}
+		for a := range strings.FieldsSeq(addrs) {
+			e.expose(a)
+		}
+		if e.Exposure != want {
+			t.Errorf("%s: %s, want %s", addrs, e.Exposure, want)
+		}
+	}
+}
+
+func TestMySQLGrantPattern(t *testing.T) {
+	if q := myGrant("my_app", "bob@10.0.0.%", shared.DBFull); q != "GRANT ALL PRIVILEGES ON `my\\_app`.* TO 'bob'@'10.0.0.%';" {
+		t.Fatal(q)
+	}
+	if got := myUnpattern(`my\\_app`); got != "my_app" {
+		t.Fatal(got)
+	}
+}
+
+func TestPlaces(t *testing.T) {
+	got := placesFrom("/dev/sda1 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdb1 /mnt/big\\040disk xfs rw 0 0\n/dev/sda1 /var/lib/docker/x ext4 rw 0 0\n/dev/sr0 /cd ext4 ro 0 0\n/dev/sda2 /boot ext4 rw 0 0\n",
+		func(string) uint64 { return 7 })
+	if len(got) != 2 || got[0].Path != "/" || got[1].Path != "/mnt/big disk" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Only the announced server, with the announced token, gets a file in, once.
+func TestReceiveBackup(t *testing.T) {
+	m := newDBManager(&Config{path: filepath.Join(t.TempDir(), "config.json")})
+	dir := t.TempDir()
+	announce := func(token string) { m.recv[token] = &dbIncoming{from: "100.64.0.9", dir: dir, timer: timeNever()} }
+	do := func(method, token, from, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, shared.DBReceivePath+token, strings.NewReader(body))
+		r.RemoteAddr = from + ":1234"
+		w := httptest.NewRecorder()
+		m.receive(w, r)
+		return w
+	}
+	meta := func(sum, file string) string {
+		b, _ := json.Marshal(shared.DBBackup{File: file, Database: "shop", SHA256: sum})
+		return string(b)
+	}
+	const sum = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" // "hello"
+	announce("tok")
+	if do("PUT", "other", "100.64.0.9", "hello").Code != 404 || do("PUT", "tok", "100.64.0.8", "hello").Code != 404 {
+		t.Fatal("a stranger was let in")
+	}
+	if c := do("PUT", "tok", "100.64.0.9", "hello").Code; c != http.StatusNoContent {
+		t.Fatal(c)
+	}
+	if w := do("POST", "tok", "100.64.0.9", meta(sum, "shop.sql.gz")); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "shop.sql.gz")); string(b) != "hello" {
+		t.Fatal("file not stored")
+	}
+	if do("PUT", "tok", "100.64.0.9", "again").Code != 404 {
+		t.Fatal("token worked twice")
+	}
+	for _, bad := range []string{meta("00", "shop.sql.gz"), meta(sum, "../shop.sql.gz"), meta(sum, "authorized_keys")} {
+		announce("t2")
+		do("PUT", "t2", "100.64.0.9", "hello")
+		if do("POST", "t2", "100.64.0.9", bad).Code != 400 {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	left, _ := os.ReadDir(dir)
+	if len(left) != 2 {
+		t.Fatalf("leftovers: %v", left)
+	}
+}
+
+func timeNever() *time.Timer { return time.NewTimer(time.Hour) }

@@ -21,6 +21,7 @@ type APIServer struct {
 	upd     *Updater
 	files   *FileManager
 	plugins *PluginHost
+	dbs     *dbManager
 
 	commands shellCommands
 	// kickSession drops the panel WebSocket so transport changes take effect.
@@ -296,6 +297,9 @@ func (s *APIServer) Routes() http.Handler {
 		}
 		jsonOut(w, 200, res)
 	}))
+	if s.dbs != nil {
+		s.dbs.routes(func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, a(h)) })
+	}
 	mux.HandleFunc("POST /api/system/reboot", a(func(w http.ResponseWriter, r *http.Request) {
 		var req shared.RebootRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // empty body = no restore
