@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -38,6 +39,9 @@ func TestShippedTempsPluginRuns(t *testing.T) {
 func TestShippedTempsPluginSurvivesAFailedNvidiaSmi(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits for the plugin's second reading")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in nvidia-smi is a shell script")
 	}
 	bin := t.TempDir()
 	state := filepath.Join(bin, "ran")

@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // What `iptables -S INPUT` prints on an Oracle Cloud Ubuntu image.
 const oracleInput = `-P INPUT ACCEPT
@@ -49,5 +53,25 @@ func TestSSHSessionPortIsOurs(t *testing.T) {
 0      0          10.0.0.2:443    203.0.113.8:50067 users:(("caddy",pid=2,fd=4))`
 	if got := parseSSHSessionPorts(out); len(got) != 1 || got[0] != 2222 {
 		t.Errorf("got %v, want the port on this server", got)
+	}
+}
+
+func TestDetectCloud(t *testing.T) {
+	for _, c := range []struct{ file, text, want string }{
+		{"class/dmi/id/chassis_asset_tag", "OracleCloud.com", "oracle"},
+		{"class/dmi/id/product_name", "Google Compute Engine", "google"},
+		{"class/dmi/id/sys_vendor", "Amazon EC2", "aws"},
+		{"class/dmi/id/board_asset_tag", "i-0abc1234", "aws"},
+		{"class/dmi/id/bios_version", "4.11.amazon", "aws"},
+		{"hypervisor/uuid", "ec2e1916-9099", "aws"},
+		{"class/dmi/id/sys_vendor", "QEMU", ""},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, c.file)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte(c.text+"\n"), 0o644)
+		if got := detectCloud(dir); got != c.want {
+			t.Errorf("%s=%s: %q, want %q", c.file, c.text, got, c.want)
+		}
 	}
 }

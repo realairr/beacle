@@ -164,3 +164,28 @@ func TestReceiveBackup(t *testing.T) {
 }
 
 func timeNever() *time.Timer { return time.NewTimer(time.Hour) }
+
+// Whoever owns the backup folder must not get root to write somewhere else.
+func TestBackupFolderLinks(t *testing.T) {
+	m := newDBManager(&Config{path: filepath.Join(t.TempDir(), "config.json")})
+	dir, victim := t.TempDir(), filepath.Join(t.TempDir(), "victim")
+	_ = os.WriteFile(victim, []byte("keep"), 0o600)
+	_ = os.Symlink(victim, filepath.Join(dir, "shop.sql.gz.json"))
+	f, err := newPart(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finishPart(f, &shared.DBBackup{File: "shop.sql.gz", Database: "shop"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("wrote through the link: %s", b)
+	}
+	if _, ok := readMeta(filepath.Join(dir, "shop.sql.gz")); !ok {
+		t.Fatal("description missing")
+	}
+	_ = os.Symlink("/etc", filepath.Join(dir, "backups"))
+	if _, err := m.backupDir(filepath.Join(dir, "backups")); err == nil {
+		t.Fatal("a link to /etc was accepted")
+	}
+}

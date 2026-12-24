@@ -492,7 +492,7 @@ var mcpTools = []mcpTool{
 	}, Run: act("DELETE", "system/cron/:id", nil)},
 
 	{Name: "network_info", Group: "network", Desc: "Network interfaces with traffic since boot, DNS servers with their answer time (-1: no answer), and routes.", Run: get("network")},
-	{Name: "port_exposure", Group: "network", Desc: "Listening ports and who can reach each one, worked out from the address and the firewall rules. A firewall at the hosting provider is not visible.", Params: []mcpParam{filterParam}, Run: get("network/ports")},
+	{Name: "port_exposure", Group: "network", Desc: "Listening ports and who can reach each one, worked out from the address and the firewall rules. A firewall at the hosting provider is not visible; firewall_status says when there is one (cloud).", Params: []mcpParam{filterParam}, Run: get("network/ports")},
 	{Name: "list_connections", Group: "network", Desc: "Open TCP connections by address.", Params: []mcpParam{filterParam}, Run: get("network/connections")},
 
 	{Name: "security_overview", Group: "security", Desc: "SSH logins and failed attempts, Fail2Ban rules and bans, users who can sign in and their SSH keys.", Run: get("security")},
@@ -501,7 +501,7 @@ var mcpTools = []mcpTool{
 	{Name: "unban_address", Group: "security", Write: true, Desc: "Lift a Fail2Ban ban.", Params: mcpBanParams,
 		Run: act("POST", "security/bans/delete", mcpBan)},
 
-	{Name: "firewall_status", Group: "firewall", Desc: "The active firewall (ufw, firewalld, iptables, nftables), its rules and default policy.", Run: get("firewall/status")},
+	{Name: "firewall_status", Group: "firewall", Desc: "The active firewall (ufw, firewalld, iptables, nftables), its rules and default policy. cloud (oracle, google, aws) means the provider has its own firewall in front of the server: a port also has to be opened in its panel, by the user, because Beacle cannot see or change that.", Run: get("firewall/status")},
 	{Name: "add_firewall_rule", Group: "firewall", Write: true, Desc: "Allow or deny a port or an address. Rules that would cut off SSH or Beacle are refused.", Params: []mcpParam{
 		{Name: "action", Type: "string", Desc: "allow or deny", Required: true, Enum: []string{"allow", "deny"}},
 		{Name: "port", Type: "string", Desc: "80 or 8000-8010; empty only to deny an address"},

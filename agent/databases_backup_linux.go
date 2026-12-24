@@ -86,7 +86,7 @@ func (m *dbManager) start(engine, kind, database string, work func(ctx context.C
 	go func() {
 		defer cancel()
 		err := work(ctx, j)
-		if ctx.Err() != nil && err != nil && !strings.Contains(err.Error(), "safety copy") {
+		if ctx.Err() != nil && err != nil && !strings.Contains(err.Error(), "safety copy") && !strings.Contains(err.Error(), dbStillLocked) {
 			err = errors.New("cancelled")
 		}
 		m.update(j, func() {
@@ -207,6 +207,12 @@ var (
 	dbFileName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,150}\.sql\.gz$`)
 )
 
+func dbBadDir(dir string) bool {
+	return dir == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev", "/run", "/boot", "/etc"}, func(bad string) bool {
+		return dir == bad || strings.HasPrefix(dir, bad+"/")
+	})
+}
+
 // backupDir checks and creates the directory a backup goes to.
 func (m *dbManager) backupDir(dir string) (string, error) {
 	if dir == "" {
@@ -219,16 +225,18 @@ func (m *dbManager) backupDir(dir string) (string, error) {
 	if m.cfg.DisableFiles && dir != shared.DBBackupDir {
 		return "", errors.New("file access is disabled on this server; only " + shared.DBBackupDir + " can be used")
 	}
-	for _, bad := range []string{"/proc", "/sys", "/dev", "/run", "/boot", "/etc"} {
-		if dir == bad || strings.HasPrefix(dir, bad+"/") {
-			return "", fmt.Errorf("%s is not a place for backups", dir)
-		}
-	}
 	if dir == "/" {
 		return "", errors.New("choose a folder, not the whole disk")
 	}
+	if dbBadDir(dir) {
+		return "", fmt.Errorf("%s is not a place for backups", dir)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
+	}
+	// A link must not lead to one of those either.
+	if real, err := filepath.EvalSymlinks(dir); err != nil || dbBadDir(real) {
+		return "", errors.Join(err, fmt.Errorf("%s is not a place for backups", dir))
 	}
 	if free, _ := diskFree(dir); free < dbKeepFree {
 		return "", errors.New("less than 512 MB is free on that disk")
@@ -292,7 +300,15 @@ func finishPart(f *os.File, b *shared.DBBackup) error {
 	_ = os.Remove(f.Name())
 	b.Path = filepath.Join(dir, b.File)
 	meta, _ := json.MarshalIndent(b, "", "  ")
-	return os.WriteFile(b.Path+".json", meta, 0o600)
+	// The folder can belong to another user, who could have put a link to a
+	// system file under this name. O_EXCL does not follow it.
+	_ = os.Remove(b.Path + ".json")
+	mf, err := os.OpenFile(b.Path+".json", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = mf.Write(meta)
+	return errors.Join(err, mf.Close())
 }
 
 func (m *dbManager) dumpToFile(ctx context.Context, j *dbJob, e *dbEngine, db, reason, dir string) (*shared.DBBackup, error) {
@@ -1053,8 +1069,7 @@ func (e *dbEngine) pgSwap(db, target, limit string) error {
 
 // MySQL cannot rename a database, so the restore happens in place, and the
 // safety copy goes back in if it fails.
-// shortcut: what apps write between the safety copy and the drop (seconds) is in neither; block them first when that matters
-func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, req shared.DBRestoreRequest) error {
+func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, req shared.DBRestoreRequest) (err error) {
 	create := "CREATE DATABASE " + myIdent(req.Database)
 	drop := "DROP DATABASE IF EXISTS " + myIdent(req.Database) + ";"
 	if !req.Replace {
@@ -1085,12 +1100,15 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
 	m.phase(j, "copy")
+	thaw, err := m.myFreeze(ctx, j, e, req.Database)
+	if err != nil {
+		return fmt.Errorf("nothing was replaced: %w", err)
+	}
+	defer func() { err = errors.Join(err, thaw()) }()
 	safe, err := m.dumpToFile(ctx, j, e, req.Database, shared.DBBackupBeforeRestore, "")
 	if err != nil {
 		return fmt.Errorf("could not save the current state first, so nothing was replaced: %w", err)
 	}
-	m.mark(j, "")
-	defer m.unmark()
 	m.phase(j, "swap")
 	fill := func(ctx context.Context, f *dbFile) error {
 		if _, err := e.sql("", drop+create); err != nil {
@@ -1107,6 +1125,105 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	return nil
 }
 
+// myAccounts lists who can use a database: rights on it, or on everything.
+// The account Beacle itself is signed in as stays out.
+// shortcut: rights that come only through a role are not seen; look in mysql.role_edges and roles_mapping when someone uses them
+func (e *dbEngine) myAccounts(db string) ([][]string, error) {
+	locked := "u.account_locked = 'Y'"
+	where, args := "table_name = 'user' AND column_name = 'account_locked'", ""
+	if e.Name == "MariaDB" {
+		where = "table_name = 'global_priv'"
+		locked = "EXISTS (SELECT 1 FROM mysql.global_priv g WHERE g.user = u.user AND g.host = u.host AND json_value(g.priv, '$.account_locked') IN ('1', 'true'))"
+	}
+	// MariaDB before 10.4 and MySQL before 5.7.6 cannot lock an account.
+	rows, err := e.sql("", "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'mysql' AND "+where+";")
+	if err != nil || len(rows) != 1 || rows[0][0] == "0" {
+		return nil, err
+	}
+	for _, t := range []string{"db", "tables_priv"} {
+		args += " OR EXISTS (SELECT 1 FROM mysql." + t + " p WHERE p.user = u.user AND p.host = u.host AND " + sqlText(db) + " LIKE p.db)"
+	}
+	return e.sql("", `SELECT quote(u.user), quote(u.host) FROM mysql.user u
+ WHERE u.user <> '' AND u.host <> '' AND concat(u.user, '@', u.host) <> current_user() AND NOT `+locked+`
+ AND u.user <> 'debian-sys-maint' AND u.user NOT LIKE 'mysql.%' AND u.user NOT LIKE 'mariadb.%'
+ AND ('Y' IN (u.insert_priv, u.update_priv, u.delete_priv, u.create_priv, u.drop_priv, u.alter_priv)`+args+");")
+}
+
+const dbStillLocked = "still locked"
+
+func myLock(accounts []string, how string) string {
+	q := ""
+	for _, a := range accounts {
+		q += "ALTER USER IF EXISTS " + a + " ACCOUNT " + how + ";\n"
+	}
+	return q
+}
+
+// myFreeze keeps apps out of a database until the returned func is called, so
+// nothing they save falls between the safety copy and the replacement. MySQL
+// has no such switch for one database, only for accounts.
+func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db string) (func() error, error) {
+	rows, err := e.myAccounts(db)
+	if err != nil {
+		return nil, err
+	}
+	var accounts, users []string
+	for _, r := range rows {
+		if len(r) == 2 {
+			accounts, users = append(accounts, r[0]+"@"+r[1]), append(users, r[0])
+		}
+	}
+	m.mark(j, "", accounts...)
+	thaw := func() error {
+		var err error
+		for try := range 15 {
+			if try > 0 {
+				time.Sleep(2 * time.Second)
+			}
+			if _, err = e.sql("", myLock(accounts, "UNLOCK")); err == nil {
+				m.unmark()
+				return nil
+			}
+		}
+		return fmt.Errorf("these accounts are %s: %s; restart the Beacle agent to unlock them (%w)", dbStillLocked, strings.Join(accounts, ", "), err)
+	}
+	if len(accounts) == 0 {
+		return thaw, nil
+	}
+	_, err = e.sql("", myLock(accounts, "LOCK"))
+	if err == nil {
+		err = e.myKick(ctx, users)
+	}
+	if err != nil {
+		return nil, errors.Join(err, thaw())
+	}
+	return thaw, nil
+}
+
+// myKick ends the connections these users have now. A lock only stops new ones.
+func (e *dbEngine) myKick(ctx context.Context, users []string) error {
+	only := "user IN (" + strings.Join(users, ", ") + ")"
+	for end := time.Now().Add(time.Minute); ; {
+		rows, err := e.sql("", "SELECT id FROM information_schema.processlist WHERE id <> connection_id() AND "+only+";")
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		if time.Now().After(end) || ctx.Err() != nil {
+			return errors.New("the apps using the database could not be disconnected")
+		}
+		// From now on only these: a locked user can have another account, for
+		// another host, that is not locked and signs in again.
+		ids, kill := []string{}, ""
+		for _, r := range rows {
+			ids, kill = append(ids, r[0]), kill+"KILL "+r[0]+";\n"
+		}
+		only = "id IN (" + strings.Join(ids, ", ") + ")"
+		// One that ended by itself is an error here; the next round sees it.
+		_, _ = e.sql("", kill)
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error) {
 	d, err := m.detail(e)
 	if err != nil {
@@ -1115,7 +1232,7 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 	if err := errors.Join(errIf(db == "", "database is required"), e.mustHave(d, db, "")); err != nil {
 		return shared.DBJob{}, err
 	}
-	return m.start(e.ID, "delete", db, func(ctx context.Context, j *dbJob) error {
+	return m.start(e.ID, "delete", db, func(ctx context.Context, j *dbJob) (err error) {
 		m.phase(j, "copy")
 		if e.Kind == shared.DBPostgres {
 			unfreeze, _, err := m.pgFreeze(j, e, db)
@@ -1123,6 +1240,12 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 				return err
 			}
 			defer unfreeze()
+		} else {
+			var thaw func() error
+			if thaw, err = m.myFreeze(ctx, j, e, db); err != nil {
+				return fmt.Errorf("nothing was deleted: %w", err)
+			}
+			defer func() { err = errors.Join(err, thaw()) }()
 		}
 		if _, err := m.dumpToFile(ctx, j, e, db, shared.DBBackupBeforeDelete, ""); err != nil {
 			return fmt.Errorf("could not back it up first, so nothing was deleted: %w", err)
@@ -1131,7 +1254,7 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 		if e.Kind == shared.DBPostgres {
 			return e.pgDrop(db)
 		}
-		_, err := e.sql("", "DROP DATABASE "+myIdent(db)+";")
+		_, err = e.sql("", "DROP DATABASE "+myIdent(db)+";")
 		return err
 	})
 }
@@ -1143,14 +1266,16 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 type dbMark struct {
 	Job   shared.DBJob `json:"job"`
 	Limit string       `json:"limit,omitempty"`
+	// Accounts locked for the time being, quoted for SQL.
+	Accounts []string `json:"accounts,omitempty"`
 }
 
 func (m *dbManager) markFile() string { return filepath.Join(m.cfg.StateDir(), "db-interrupted.json") }
 
-func (m *dbManager) mark(j *dbJob, limit string) {
+func (m *dbManager) mark(j *dbJob, limit string, accounts ...string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	b, _ := json.Marshal(dbMark{Job: j.DBJob, Limit: limit})
+	b, _ := json.Marshal(dbMark{Job: j.DBJob, Limit: limit, Accounts: accounts})
 	_ = os.WriteFile(m.markFile(), b, 0o600)
 }
 
@@ -1165,14 +1290,18 @@ func (m *dbManager) recoverInterrupted() {
 	k.Job.Running, k.Job.Ended = false, time.Now().UTC()
 	k.Job.Error = "the agent stopped in the middle; if data is missing, restore the newest safety copy of " + k.Job.Database
 	m.jobs = append(m.jobs, &dbJob{DBJob: k.Job, cancel: func() {}})
-	if k.Limit == "" {
+	undo := myLock(k.Accounts, "UNLOCK")
+	if k.Limit != "" {
+		undo = pgLimit(k.Job.Database, k.Limit)
+	}
+	if undo == "" {
 		m.unmark()
 		return
 	}
 	go func() {
 		for range 60 {
 			if e, err := m.engine(k.Job.Engine); err == nil {
-				if _, err := e.sql("", pgLimit(k.Job.Database, k.Limit)); err == nil || strings.Contains(err.Error(), "does not exist") {
+				if _, err := e.sql("", undo); err == nil || strings.Contains(err.Error(), "does not exist") {
 					m.unmark()
 					return
 				}

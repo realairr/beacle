@@ -440,6 +440,9 @@ type FirewallStatus struct {
 	Rules           []FirewallRule `json:"rules"`
 	ProtectedPorts  []int          `json:"protected_ports"` // ssh + agent ports the guard defends
 	OpenPorts       []PortInfo     `json:"open_ports"`      // listeners, so allows match reality
+	// Cloud: "oracle" | "google" | "aws" when the server runs there. Those
+	// have a firewall of their own in front of it, which Beacle cannot see.
+	Cloud string `json:"cloud,omitempty"`
 }
 
 // FirewallRuleSpec is a rule the panel wants added.

@@ -360,7 +360,7 @@ func guardDeny(spec shared.FirewallRuleSpec, protected []int) (string, error) {
 // --- status ---------------------------------------------------------------------
 
 func (c *linuxCollector) FirewallStatus() (shared.FirewallStatus, error) {
-	st := shared.FirewallStatus{Backend: detectFirewall()}
+	st := shared.FirewallStatus{Backend: detectFirewall(), Cloud: detectCloud("/sys")}
 	st.ProtectedPorts = c.protectedPorts()
 	if ports, err := c.Ports(); err == nil {
 		st.OpenPorts = ports
@@ -378,6 +378,26 @@ func (c *linuxCollector) FirewallStatus() (shared.FirewallStatus, error) {
 		st.Note = "no supported firewall found (looked for ufw, firewalld, iptables, nft)"
 		return st, nil
 	}
+}
+
+// detectCloud names the clouds that keep ports closed in their own panel, by
+// what the virtual machine's firmware says. It asks nothing over the network.
+func detectCloud(sys string) string {
+	read := func(p string) string {
+		b, _ := os.ReadFile(filepath.Join(sys, p))
+		return strings.ToLower(strings.TrimSpace(string(b)))
+	}
+	dmi := func(f string) string { return read("class/dmi/id/" + f) }
+	switch {
+	case dmi("chassis_asset_tag") == "oraclecloud.com":
+		return "oracle"
+	case dmi("product_name") == "google compute engine":
+		return "google"
+	case dmi("sys_vendor") == "amazon ec2", strings.HasPrefix(dmi("board_asset_tag"), "i-"), // Nitro
+		strings.HasSuffix(dmi("bios_version"), "amazon"), strings.HasPrefix(read("hypervisor/uuid"), "ec2"): // Xen
+		return "aws"
+	}
+	return ""
 }
 
 func markProtectedRules(st *shared.FirewallStatus) {
