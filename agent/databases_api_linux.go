@@ -64,6 +64,10 @@ func (m *dbManager) routes(handle func(string, http.HandlerFunc)) {
 			dbOut(w, j, err)
 		}
 	})
+	handle("POST /api/databases/staging", func(w http.ResponseWriter, r *http.Request) {
+		dir, err := m.staging()
+		dbOut(w, dbNameRequest{Path: dir}, err)
+	})
 	handle("POST /api/databases/receive", func(w http.ResponseWriter, r *http.Request) {
 		if req, good := dbRead[shared.DBReceive](w, r); good {
 			s, err := m.expect(req)

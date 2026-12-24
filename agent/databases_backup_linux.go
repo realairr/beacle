@@ -412,11 +412,12 @@ func (m *dbManager) expect(req shared.DBReceive) (shared.DBSend, error) {
 	if !privateProbeIP(ip) || !privateProbeIP(req.From) {
 		return shared.DBSend{}, errors.New("backups go straight from server to server over Tailscale, and one of these servers is not on it")
 	}
-	dir := req.Dir
+	dir, err := req.Dir, error(nil)
 	if dir == "" {
-		dir = dbIncomingDir
+		dir, err = m.staging()
+	} else {
+		dir, err = m.backupDir(dir)
 	}
-	dir, err := m.backupDir(dir)
 	if err != nil {
 		return shared.DBSend{}, err
 	}
@@ -593,10 +594,62 @@ func cmpOr(a, b string) string {
 	return b
 }
 
+// staging is the private directory for files uploaded or sent for a restore.
+func (m *dbManager) staging() (string, error) {
+	dir, err := m.backupDir(dbIncomingDir)
+	if err != nil {
+		return "", err
+	}
+	// Leftovers of restores that never started.
+	old, _ := os.ReadDir(dir)
+	for _, f := range old {
+		if info, err := f.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 48*time.Hour {
+			_ = os.Remove(filepath.Join(dir, f.Name()))
+		}
+	}
+	return dir, nil
+}
+
+// sendFile sends an SQL file Beacle did not make, once it checks out as one.
+func (m *dbManager) sendFile(to shared.DBSend) (shared.DBJob, error) {
+	p := filepath.Clean(to.Path)
+	if m.cfg.DisableFiles || !strings.HasPrefix(p, "/") {
+		return shared.DBJob{}, &fsError{404, "this backup is no longer there"}
+	}
+	name := dbFileSafe.ReplaceAllString(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(p), ".gz"), ".sql"), "_")
+	return m.start("send-"+p, "send", name, func(ctx context.Context, j *dbJob) error {
+		m.phase(j, "check")
+		f, err := checkDBFile(ctx, p, &j.bytes)
+		if err != nil {
+			return err
+		}
+		m.phase(j, "send")
+		got, err := sendBackup(ctx, to, func(w io.Writer) (*shared.DBBackup, error) {
+			r, h, err := f.open()
+			if err != nil {
+				return nil, err
+			}
+			defer h.Close()
+			sum := sha256.New()
+			gz := gzip.NewWriter(io.MultiWriter(countWriter{w, &j.bytes}, sum))
+			if _, err := io.Copy(gz, r); err != nil {
+				return nil, err
+			}
+			if err := gz.Close(); err != nil {
+				return nil, err
+			}
+			return &shared.DBBackup{File: "file_" + name + ".sql.gz", Database: name, Kind: f.kind, Reason: shared.DBBackupManual,
+				RawSize: f.raw, SHA256: hex.EncodeToString(sum.Sum(nil)), Made: time.Now().UTC()}, nil
+		})
+		m.update(j, func() { j.Backup = got })
+		return err
+	})
+}
+
 func (m *dbManager) sendStored(to shared.DBSend) (shared.DBJob, error) {
 	b, err := m.stored(to.Path)
 	if err != nil {
-		return shared.DBJob{}, err
+		return m.sendFile(to)
 	}
 	return m.start("send-"+b.File, "send", b.Database, func(ctx context.Context, j *dbJob) error {
 		m.phase(j, "send")
