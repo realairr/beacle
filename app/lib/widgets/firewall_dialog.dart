@@ -28,10 +28,11 @@ Future<bool> showFirewallDeleteDialog(
   required String vpsId,
   required String vpsName,
   required FirewallRule rule,
+  required String backend,
 }) async =>
     await showDialog<bool>(
       context: context,
-      builder: (_) => _FirewallDeleteDialog(vpsId: vpsId, vpsName: vpsName, rule: rule),
+      builder: (_) => _FirewallDeleteDialog(vpsId: vpsId, vpsName: vpsName, rule: rule, backend: backend),
     ) ??
     false;
 
@@ -274,9 +275,10 @@ class _FirewallRuleDialogState extends State<_FirewallRuleDialog> {
 }
 
 class _FirewallDeleteDialog extends StatefulWidget {
-  final String vpsId, vpsName;
+  final String vpsId, vpsName, backend;
   final FirewallRule rule;
-  const _FirewallDeleteDialog({required this.vpsId, required this.vpsName, required this.rule});
+  const _FirewallDeleteDialog(
+      {required this.vpsId, required this.vpsName, required this.rule, required this.backend});
 
   @override
   State<_FirewallDeleteDialog> createState() => _FirewallDeleteDialogState();
@@ -326,7 +328,7 @@ class _FirewallDeleteDialogState extends State<_FirewallDeleteDialog> {
       final state = context.read<AppState>();
       state.onUserAction();
       await state.api.firewallDelete(widget.vpsId, widget.rule.id,
-          force: widget.rule.protected);
+          force: widget.rule.protected, backend: widget.backend);
       if (!mounted) return;
       Navigator.pop(context, true);
     } catch (e) {

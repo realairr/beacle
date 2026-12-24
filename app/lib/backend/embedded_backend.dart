@@ -24,8 +24,8 @@ class _BackendProbe {
   }
 }
 
-/// /api/health level of a loopback backend that can recover the VPS registry.
-const int _minBackendApiLevel = 3;
+/// /api/health level of a backend with the panel token and MCP.
+const int _minBackendApiLevel = 4;
 
 /// Starts the bundled Go backend with the desktop app; shuts down on exit.
 class EmbeddedBackend {
@@ -58,7 +58,7 @@ class EmbeddedBackend {
     // offline for a full agent reconnect right as the panel opens. Adopt it.
     final running = await _probe();
     // Older backends may expose the panel API or silently ignore registry
-    // errors. Adopt only a backend with both fixes.
+    // errors, and lack MCP. Adopt only one that is up to date.
     if (running != null && running.canServePanel(BeaclePaths.dataDir)) {
       _adopted = true;
       debugPrint(
@@ -223,6 +223,7 @@ class EmbeddedBackend {
       final client = HttpClient();
       final req = await client.postUrl(Uri.parse('$localBackendUrl/api/shutdown'));
       req.headers.set('Content-Type', 'application/json');
+      BeaclePaths.panelHeaders(reload: true).forEach(req.headers.set);
       await req.close().timeout(const Duration(seconds: 2));
       client.close();
     } catch (_) {}

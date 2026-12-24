@@ -41,20 +41,65 @@ const (
 	fwBackendNFT       = "nftables"
 )
 
+// detectFirewall picks the firewall that is filtering, not merely installed:
+// Oracle's Ubuntu images ship ufw switched off next to a live iptables
+// ruleset, and showing ufw there hid every rule that mattered. With nothing
+// active the first installed one is offered, so it can be set up.
 func detectFirewall() string {
-	if _, err := exec.LookPath("ufw"); err == nil {
-		return fwBackendUFW
+	first := fwBackendNone
+	for _, b := range []struct{ name, bin string }{
+		{fwBackendUFW, "ufw"}, {fwBackendFirewalld, "firewall-cmd"},
+		{fwBackendIptables, "iptables"}, {fwBackendNFT, "nft"},
+	} {
+		if _, err := exec.LookPath(b.bin); err != nil {
+			continue
+		}
+		if first == fwBackendNone {
+			first = b.name
+		}
+		if firewallActive(b.name) {
+			return b.name
+		}
 	}
-	if _, err := exec.LookPath("firewall-cmd"); err == nil {
-		return fwBackendFirewalld
+	return first
+}
+
+func firewallActive(backend string) bool {
+	switch backend {
+	case fwBackendUFW:
+		out, err := runCmd(15*time.Second, "ufw", "status")
+		return err == nil && ufwActive(out)
+	case fwBackendFirewalld:
+		out, err := runCmd(15*time.Second, "firewall-cmd", "--state")
+		return err == nil && strings.TrimSpace(out) == "running"
+	case fwBackendIptables:
+		out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
+		return err == nil && iptablesFilters(out)
+	case fwBackendNFT:
+		var st shared.FirewallStatus
+		return nftStatus(&st) == nil && len(st.Rules) > 0
 	}
-	if _, err := exec.LookPath("iptables"); err == nil {
-		return fwBackendIptables
+	return false
+}
+
+func ufwActive(status string) bool {
+	line, _, _ := strings.Cut(strings.ToLower(status), "\n")
+	return strings.TrimSpace(line) == "status: active"
+}
+
+// iptablesFilters reports whether INPUT decides anything itself. Jumps to
+// chains other programs keep there (Tailscale, Fail2Ban, Docker) do not count.
+func iptablesFilters(out string) bool {
+	rules, policy := parseIptablesRules(out)
+	if policy == "deny" {
+		return true
 	}
-	if _, err := exec.LookPath("nft"); err == nil {
-		return fwBackendNFT
+	for _, r := range rules {
+		if r.Action == "allow" || r.Action == "deny" {
+			return true
+		}
 	}
-	return fwBackendNone
+	return false
 }
 
 // --- spec validation ---------------------------------------------------------
@@ -1172,6 +1217,11 @@ func (c *linuxCollector) FirewallDelete(req shared.FirewallDeleteRequest) (share
 	switch backend {
 	case fwBackendNone, fwBackendNFT:
 		return res, fmt.Errorf("backend %q is not editable", backend)
+	}
+	// Rule ids are positions, so one read from another firewall would delete
+	// whatever happens to sit at that number here.
+	if req.Backend != "" && req.Backend != backend {
+		return res, fmt.Errorf("the active firewall changed from %s to %s — reload and retry", req.Backend, backend)
 	}
 	fwMu.Lock()
 	defer fwMu.Unlock()

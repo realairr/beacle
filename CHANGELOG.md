@@ -2,6 +2,18 @@
 
 ## 2.3.5 (unreleased)
 
+### Added
+
+- **MCP for AI agents** — Claude Code, Codex, Cursor and others can work on
+  the servers through the panel instead of SSH, each with its own token.
+  Access is set per server: off, read only, full, or chosen tools. Every
+  change is in the history under the agent's name.
+
+### Security
+
+- **Panel token** — the local panel API now answers only the Beacle app;
+  other accounts and programs on the computer are refused.
+
 ### Changed
 
 - **New window layout** — the top bar, the sidebar and the content sit on
@@ -9,6 +21,10 @@
   open tab is highlighted as a solid pill.
 
 ### Fixed
+
+- **Firewall: the wrong one was shown** — with ufw installed but switched
+  off, its empty list hid the iptables rules that were really in force.
+  Beacle now picks the firewall that is active.
 
 - **Servers at 1280 px** — the disk and network panels no longer overflow;
   the detail panels go two per row in narrow windows.

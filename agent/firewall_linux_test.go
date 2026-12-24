@@ -27,3 +27,18 @@ func TestIptablesRulesAreNumberedByPosition(t *testing.T) {
 		t.Errorf("trailing REJECT = %+v", last)
 	}
 }
+
+func TestActiveFirewallDetection(t *testing.T) {
+	if ufwActive("Status: inactive\n") || !ufwActive("Status: active\nLogging: on\n") {
+		t.Error("ufw status misread")
+	}
+	if !iptablesFilters(oracleInput) {
+		t.Error("the Oracle ruleset filters")
+	}
+	if !iptablesFilters("-P INPUT DROP") {
+		t.Error("a DROP policy filters")
+	}
+	if iptablesFilters("-P INPUT ACCEPT\n-A INPUT -j ts-input\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd") {
+		t.Error("other programs' chains are not a firewall the user set up")
+	}
+}

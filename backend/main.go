@@ -50,6 +50,14 @@ func main() {
 		log.Fatalf("wireguard: %v", err)
 	}
 	alerts.SetWireGuard(wg)
+	mcp, err := NewMCP(*dataDir)
+	if err != nil {
+		log.Fatalf("mcp: %v", err)
+	}
+	panelToken, err := loadPanelToken(*dataDir)
+	if err != nil {
+		log.Fatal(err)
+	}
 	plugins := NewPlugins(*dataDir, store, hub, agentHub)
 	alerts.SetPluginMetrics(plugins.MetricDefs)
 
@@ -75,6 +83,7 @@ func main() {
 		spikes:    spikes,
 		sshHosts:  NewSSHHosts(*dataDir),
 		plugins:   plugins,
+		mcp:       mcp,
 		baseURL:   base,
 		dataDir:   *dataDir,
 		startedAt: time.Now(),
@@ -112,11 +121,11 @@ func main() {
 	} else {
 		// An explicit public bind (headless deployments behind their own
 		// proxy) already carries /agent/ws; a second listener would collide.
-		log.Printf("beacle: panel API is exposed on %s — anyone who reaches it can run commands on your servers", *addr)
+		log.Printf("beacle: panel API is exposed on %s — anyone with its token can run commands on your servers", *addr)
 	}
 
 	log.Printf("beacle backend listening on %s (agents via Tailscale: %s)", *addr, base)
-	if err := http.ListenAndServe(*addr, rejectBrowsers(srv.Routes())); err != nil {
+	if err := http.ListenAndServe(*addr, rejectBrowsers(requirePanelToken(panelToken, srv.Routes()))); err != nil {
 		log.Fatal(err)
 	}
 }

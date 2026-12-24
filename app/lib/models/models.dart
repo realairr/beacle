@@ -1092,7 +1092,8 @@ class Alert {
 }
 
 class ActionLog {
-  final String id, vpsId, vpsName, action, detail;
+  /// [actor] is the AI agent that did it over MCP; empty for the user.
+  final String id, vpsId, vpsName, action, detail, actor;
   final bool ok;
   final DateTime createdAt;
   ActionLog.fromJson(Map<String, dynamic> j)
@@ -1101,6 +1102,7 @@ class ActionLog {
         vpsName = _s(j['vps_name']),
         action = _s(j['action']),
         detail = _s(j['detail']),
+        actor = _s(j['actor']),
         ok = _b(j['ok']),
         createdAt = _dt(j['created_at']);
 }

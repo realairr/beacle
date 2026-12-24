@@ -113,6 +113,8 @@ func serveFakeSSH(nc net.Conn, cfg *ssh.ServerConfig) {
 							}
 						}
 					}()
+				case "exec":
+					go execFakeSSH(ch, req)
 				default:
 					req.Reply(false, nil)
 				}

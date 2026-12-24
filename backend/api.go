@@ -32,6 +32,7 @@ type Server struct {
 	spikes    *Spikes
 	sshHosts  *SSHHosts
 	plugins   *Plugins
+	mcp       *MCP
 	rejoins   rejoinQueue
 
 	uiPowerMu   sync.RWMutex
@@ -504,7 +505,9 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 	if !isFS && !isShellCommand && r.Method != http.MethodGet && r.Method != http.MethodHead && code >= 200 && code < 300 {
 		s.agentHub.RequestRefresh(entry.VPS.ID)
 	}
-	if isShellCommand {
+	if fromMCP(r.Context()) {
+		// mcpCall logs the tool, its arguments and the agent's name.
+	} else if isShellCommand {
 		if r.Method == http.MethodPost {
 			s.logAction(entry.VPS, "shell command requested", "", code >= 200 && code < 300)
 		}
@@ -746,6 +749,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/plugins/{id}", s.handleDeletePlugin)
 	mux.HandleFunc("GET /api/plugins/{id}/log", s.handlePluginLog)
 	mux.HandleFunc("POST /api/plugins/{id}/action", s.handlePluginAction)
+	mux.HandleFunc("GET /api/mcp", s.handleGetMCP)
+	mux.HandleFunc("POST /api/mcp/clients", s.handleAddMCPClient)
+	mux.HandleFunc("DELETE /api/mcp/clients/{id}", s.handleDeleteMCPClient)
+	mux.HandleFunc("PUT /api/mcp/access/{id}", s.handlePutMCPAccess)
+	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("GET /ws", s.hub.ServeWS)
 
 	// distribution
@@ -768,8 +776,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"service": "beacle-backend",
-		// 3 adds VPS registry recovery to level 2's loopback panel API.
-		"api_level":  3,
+		// 3 adds VPS registry recovery to level 2's loopback panel API,
+		// 4 the panel token and MCP.
+		"api_level":  4,
 		"pid":        os.Getpid(),
 		"data_dir":   dataDir,
 		"agents":     s.agentHub.ConnectedCount(),

@@ -468,6 +468,8 @@ type FirewallMutation struct {
 type FirewallDeleteRequest struct {
 	ID    string `json:"id"`
 	Force bool   `json:"force"`
+	// Backend is the firewall the id was read from; empty skips the check.
+	Backend string `json:"backend,omitempty"`
 }
 
 // FirewallDryRunRequest previews allow/deny/delete without changing anything.
@@ -1227,6 +1229,7 @@ type ActionLog struct {
 	VPSName   string    `json:"vps_name"`
 	Action    string    `json:"action"`
 	Detail    string    `json:"detail"`
+	Actor     string    `json:"actor,omitempty"` // the MCP client, when it was one
 	OK        bool      `json:"ok"`
 	CreatedAt time.Time `json:"created_at"`
 }

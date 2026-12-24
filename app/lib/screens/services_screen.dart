@@ -487,7 +487,8 @@ class ServicesScreenState extends State<ServicesScreen> {
 
   Future<void> _fwDelete(AppState state, Vps vps, FirewallRule r) async {
     final applied =
-        await showFirewallDeleteDialog(context, vpsId: vps.id, vpsName: vps.name, rule: r);
+        await showFirewallDeleteDialog(context,
+            vpsId: vps.id, vpsName: vps.name, rule: r, backend: fw?.backend ?? '');
     if (applied) await _loadFw();
   }
 

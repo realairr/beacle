@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../config.dart';
 import '../models/models.dart';
+import '../paths.dart';
 
 class TailscaleDevice {
   final String name, dns, os;
@@ -49,12 +50,17 @@ class ApiClient {
 
   Uri _u(String path) => Uri.parse('$baseUrl$path');
 
-  Future<dynamic> _req(String method, String path, {Object? body, Duration? timeout}) async {
+  Future<dynamic> _req(String method, String path, {Object? body, Duration? timeout, bool retried = false}) async {
     final req = http.Request(method, _u(path));
     req.headers['Content-Type'] = 'application/json';
+    req.headers.addAll(BeaclePaths.panelHeaders(reload: retried));
     if (body != null) req.body = jsonEncode(body);
     final streamed = await _http.send(req).timeout(timeout ?? const Duration(seconds: 20));
     final resp = await http.Response.fromStream(streamed);
+    // The token file can be newer than what this process read.
+    if (resp.statusCode == 401 && !retried) {
+      return _req(method, path, body: body, timeout: timeout, retried: true);
+    }
     dynamic decoded;
     try {
       decoded = jsonDecode(resp.body);
@@ -302,9 +308,9 @@ class ApiClient {
   Future<FirewallMutation> firewallDeny(String vpsId, FirewallRuleSpec spec) async =>
       FirewallMutation.fromJson(await post(_a(vpsId, 'firewall/deny'), body: spec.toJson()));
 
-  Future<FirewallMutation> firewallDelete(String vpsId, String id, {bool force = false}) async =>
+  Future<FirewallMutation> firewallDelete(String vpsId, String id, {bool force = false, String backend = ''}) async =>
       FirewallMutation.fromJson(
-          await post(_a(vpsId, 'firewall/delete'), body: {'id': id, 'force': force}));
+          await post(_a(vpsId, 'firewall/delete'), body: {'id': id, 'force': force, 'backend': backend}));
 
   Future<RebootResult> reboot(String vpsId, {bool restore = false}) async =>
       RebootResult.fromJson(await post(_a(vpsId, 'system/reboot'), body: {'restore': restore}));

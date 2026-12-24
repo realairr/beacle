@@ -10,6 +10,7 @@ import '../config.dart';
 import '../l10n/language.dart';
 import '../l10n/strings.dart';
 import '../models/models.dart';
+import '../paths.dart';
 import '../theme.dart';
 import '../tray.dart';
 import '../update/app_updater.dart';
@@ -475,7 +476,8 @@ class AppState extends ChangeNotifier {
     _ws?.sink.close();
     final wsUrl = '${backendUrl.replaceFirst('http', 'ws')}/ws';
     try {
-      final ws = IOWebSocketChannel.connect(wsUrl, pingInterval: const Duration(seconds: 10));
+      final ws = IOWebSocketChannel.connect(wsUrl,
+          headers: BeaclePaths.panelHeaders(reload: true), pingInterval: const Duration(seconds: 10));
       _ws = ws;
       // Every handler checks it still owns the current socket: closing the old
       // one fires onDone *after* the replacement is live, and acting on that

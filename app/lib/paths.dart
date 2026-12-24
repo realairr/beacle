@@ -53,6 +53,21 @@ class BeaclePaths {
   static String get logsDir => '$configDir${_sep}logs';
   static String get stateFile => '$dataDir${_sep}state.json';
 
+  /// Proves to the backend that a request comes from this app. The backend
+  /// writes the file before it answers its first request.
+  static String get panelTokenFile => '$dataDir${_sep}panel_token';
+  static String? _panelToken;
+
+  static Map<String, String> panelHeaders({bool reload = false}) {
+    if (reload) _panelToken = null;
+    try {
+      _panelToken ??= File(panelTokenFile).readAsStringSync().trim();
+    } on FileSystemException {
+      // No backend has run yet; the request fails with its 401.
+    }
+    return {if (_panelToken != null) 'Authorization': 'Bearer $_panelToken'};
+  }
+
   static String backendBinaryName() => Platform.isWindows ? 'beacle-backend.exe' : 'beacle-backend';
 
   static String get backendBinary => '$installDir$_sep${backendBinaryName()}';

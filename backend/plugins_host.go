@@ -37,9 +37,10 @@ const pluginAgentMin = "2.2.5"
 
 // apiBlocked are panel routes no plugin reaches, whatever its manifest says:
 // plugins installing plugins (or pushing bundles to agents behind the
-// user's back), stopping the panel, and the interactive terminals.
+// user's back), stopping the panel, letting AI agents in, and the
+// interactive terminals.
 func apiBlocked(p string) bool {
-	return strings.Contains(p, "/plugins") || p == "/api/shutdown" ||
+	return strings.Contains(p, "/plugins") || p == "/api/shutdown" || strings.HasPrefix(p, "/api/mcp") ||
 		strings.HasSuffix(p, "/terminal") || strings.HasSuffix(p, "/ws")
 }
 

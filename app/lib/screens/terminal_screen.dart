@@ -11,6 +11,7 @@ import 'package:xterm/xterm.dart';
 import '../config.dart';
 import '../l10n/strings.dart';
 import '../models/models.dart';
+import '../paths.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../user_config.dart';
@@ -117,7 +118,7 @@ class TermSession {
       final as = user.isEmpty ? '' : '&user=${Uri.encodeQueryComponent(user)}';
       url = '$base/api/vps/$vpsId/terminal?cols=$cols&rows=$rows$as';
     }
-    final ws = IOWebSocketChannel.connect(url);
+    final ws = IOWebSocketChannel.connect(url, headers: BeaclePaths.panelHeaders());
     _ws = ws;
     connected = true;
     onChange();
