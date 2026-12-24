@@ -207,14 +207,27 @@ if [ "$bin" = client ]; then set -- "$(command -v mariadb || command -v mysql)" 
 else set -- "$(command -v mariadb-dump || command -v mysqldump)" "$@"; fi
 exec "$@"`
 
-// cmd prepares psql/pg_dump or the MySQL client/dump ("client" or "dump").
+// pgOwnNames makes Beacle's own queries, also after \connect, use only what
+// comes with PostgreSQL. Otherwise the owner of a database could put a function
+// of the same name in it and have the administrator run it.
+const pgOwnNames = "PGOPTIONS=-c search_path=pg_catalog"
+
+// cmd prepares psql/pg_dump or the MySQL client/dump: "query" for what Beacle
+// asks itself, "client" for a file, or "dump".
 func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.Cmd, error) {
-	pg := e.Kind == shared.DBPostgres
+	pg, query := e.Kind == shared.DBPostgres, tool == "query"
+	if query {
+		tool = "client"
+	}
 	if pg {
 		tool = map[string]string{"client": "psql", "dump": "pg_dump"}[tool]
 	}
 	if e.Container != "" {
-		argv := []string{"exec", "-i", e.Container, "sh", "-c"}
+		argv := []string{"exec", "-i"}
+		if pg && query {
+			argv = append(argv, "-e", pgOwnNames)
+		}
+		argv = append(argv, e.Container, "sh", "-c")
 		if pg {
 			argv = append(argv, `t="$1"; shift; exec "$t" -U "${POSTGRES_USER:-postgres}" "$@"`, "sh", tool)
 		} else {
@@ -239,7 +252,10 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 		return nil, fmt.Errorf("%s is not installed on this server", tool)
 	}
 	c := exec.CommandContext(ctx, bin, append([]string{"-h", e.socket, "-p", strconv.Itoa(e.Port)}, args...)...)
-	c.Dir = "/"
+	c.Dir, c.Env = "/", os.Environ()
+	if query {
+		c.Env = append(c.Env, pgOwnNames)
+	}
 	if os.Geteuid() == 0 {
 		// Peer authentication wants the postgres account itself: whoever
 		// owns the server's socket.
@@ -249,7 +265,7 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 		}
 		sys := st.Sys().(*syscall.Stat_t)
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: sys.Uid, Gid: sys.Gid}}
-		c.Env = append(os.Environ(), "HOME=/")
+		c.Env = append(c.Env, "HOME=/")
 		if u, err := user.LookupId(strconv.Itoa(int(sys.Uid))); err == nil {
 			c.Env = append(c.Env, "USER="+u.Username, "PGUSER="+u.Username)
 		}
@@ -301,7 +317,7 @@ func (e *dbEngine) sql(db, script string) ([][]string, error) {
 	if e.Kind == shared.DBPostgres && db == "" {
 		db = "postgres"
 	}
-	c, err := e.cmd(ctx, "client", e.clientArgs(db)...)
+	c, err := e.cmd(ctx, "query", e.clientArgs(db)...)
 	if err != nil {
 		return nil, err
 	}
