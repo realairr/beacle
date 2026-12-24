@@ -300,6 +300,8 @@ func (s *APIServer) Routes() http.Handler {
 	if s.dbs != nil {
 		s.dbs.routes(func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, a(h)) })
 	}
+	networkRoutes(s.col, s.cfg, func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, a(h)) })
+	securityRoutes(s.cfg, func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, a(h)) })
 	mux.HandleFunc("POST /api/system/reboot", a(func(w http.ResponseWriter, r *http.Request) {
 		var req shared.RebootRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // empty body = no restore

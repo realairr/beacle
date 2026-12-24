@@ -338,6 +338,9 @@ func guardDeny(spec shared.FirewallRuleSpec, protected []int) (string, error) {
 	if spec.Port == "" {
 		// Whole-IP block: validation already forced a source. Legitimate
 		// (blocking an attacker), but say it out loud.
+		if err := guardAddress(spec.Source); err != nil {
+			return "", err
+		}
 		return fmt.Sprintf("blocks ALL ports including SSH for %s", spec.Source), nil
 	}
 	if p := touches(); p > 0 && spec.Source == "" {
@@ -440,6 +443,10 @@ func ufwStatus(st *shared.FirewallStatus) error {
 		default:
 			rule.Action = "other"
 		}
+		to = strings.TrimSpace(strings.TrimSuffix(to, "(v6)"))
+		if dst, dev, ok := strings.Cut(to, " on "); ok {
+			to, rule.Interface = strings.TrimSpace(dst), strings.TrimSpace(dev)
+		}
 		if !strings.EqualFold(to, "Anywhere") {
 			// "22/tcp", "80,443/tcp", "8000:8010/udp" or bare "22".
 			rule.Proto = "any"
@@ -449,6 +456,13 @@ func ufwStatus(st *shared.FirewallStatus) error {
 				pp = pp[:i]
 			}
 			rule.Port = pp
+			if !plainPortRe.MatchString(pp) {
+				// An application profile ("OpenSSH"). Its ports are what the
+				// SSH guard has to see.
+				if ports, proto := ufwAppPorts(pp); ports != "" {
+					rule.Port, rule.Proto, rule.Comment = ports, proto, pp
+				}
+			}
 		} else {
 			rule.Proto = "any"
 		}
@@ -459,6 +473,40 @@ func ufwStatus(st *shared.FirewallStatus) error {
 	}
 	markProtectedRules(st)
 	return nil
+}
+
+// ufwAppPorts resolves an application profile. Proto is "any" when the
+// profile mixes tcp and udp.
+func ufwAppPorts(app string) (ports, proto string) {
+	out, err := runCmd(10*time.Second, "ufw", "app", "info", app)
+	if err != nil {
+		return "", ""
+	}
+	return parseUfwApp(out)
+}
+
+func parseUfwApp(out string) (ports, proto string) {
+	_, list, ok := strings.Cut(out, "\nPort")
+	if !ok {
+		return "", ""
+	}
+	_, list, _ = strings.Cut(list, ":")
+	var all []string
+	for _, f := range strings.Fields(list) {
+		p, pr, scoped := strings.Cut(f, "/")
+		if !plainPortRe.MatchString(p) {
+			return "", ""
+		}
+		if !scoped {
+			pr = "any"
+		}
+		if proto != "" && proto != pr {
+			pr = "any"
+		}
+		proto = pr
+		all = append(all, p)
+	}
+	return strings.Join(all, ","), proto
 }
 
 func ufwCommands(verb string, spec shared.FirewallRuleSpec) []string {
@@ -573,10 +621,11 @@ func firewalldStatus(st *shared.FirewallStatus) error {
 	}
 	if out, err := runCmd(15*time.Second, "firewall-cmd", "--zone="+zone, "--list-services"); err == nil {
 		for _, s := range strings.Fields(out) {
-			st.Rules = append(st.Rules, shared.FirewallRule{
-				Action: "allow", Proto: "any", Comment: "service " + s,
-				Raw: "service: " + s,
-			})
+			r := shared.FirewallRule{Action: "allow", Proto: "any", Port: s, Comment: "service " + s, Raw: "service: " + s}
+			if info, err := runCmd(10*time.Second, "firewall-cmd", "--info-service="+s); err == nil {
+				r.Port, r.Proto = parseFwService(info, s)
+			}
+			st.Rules = append(st.Rules, r)
 		}
 	}
 	if out, err := runCmd(15*time.Second, "firewall-cmd", "--zone="+zone, "--list-ports"); err == nil {
@@ -607,6 +656,28 @@ func firewalldStatus(st *shared.FirewallStatus) error {
 	}
 	markProtectedRules(st)
 	return nil
+}
+
+// parseFwService reads the ports out of `firewall-cmd --info-service`. One
+// without ports (a protocol or a helper) keeps its name, which matches none.
+func parseFwService(info, name string) (ports, proto string) {
+	for _, l := range strings.Split(info, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "ports:"); ok {
+			var all []string
+			for _, f := range strings.Fields(v) {
+				p, pr, _ := strings.Cut(f, "/")
+				if proto != "" && proto != pr {
+					pr = "any"
+				}
+				proto = pr
+				all = append(all, p)
+			}
+			if len(all) > 0 {
+				return strings.Join(all, ","), proto
+			}
+		}
+	}
+	return name, "any"
 }
 
 func fwRichRule(spec shared.FirewallRuleSpec, allow bool) string {
@@ -752,6 +823,11 @@ func parseIptablesLine(line string, id int) shared.FirewallRule {
 		case "-s":
 			if i+1 < len(fields) {
 				r.Source = fields[i+1]
+				i++
+			}
+		case "-i":
+			if i+1 < len(fields) {
+				r.Interface = fields[i+1]
 				i++
 			}
 		case "--dport", "--dports":

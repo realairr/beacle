@@ -423,6 +423,7 @@ type FirewallRule struct {
 	Proto     string `json:"proto"`  // "tcp" | "udp" | "any"
 	Port      string `json:"port"`   // "80", "8000:8010", "" when the rule is not port-scoped
 	Source    string `json:"source"` // CIDR/IP or "" for anywhere
+	Interface string `json:"interface,omitempty"` // set when it only counts for traffic coming in there
 	Comment   string `json:"comment,omitempty"`
 	Raw       string `json:"raw"` // backend-native line, for display
 	Protected bool   `json:"protected"` // guard: deleting needs force, the panel confirms twice

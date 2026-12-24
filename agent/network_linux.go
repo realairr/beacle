@@ -1,0 +1,520 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"beacle/shared"
+)
+
+// networkRoutes serves the panel's Network tab. Everything here only reads;
+// firewall changes go through /api/firewall.
+func networkRoutes(col Collector, cfg *Config, handle func(string, http.HandlerFunc)) {
+	handle("GET /api/network", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, 200, networkOverview()) })
+	handle("GET /api/network/ports", func(w http.ResponseWriter, r *http.Request) {
+		v, err := networkPorts(col)
+		dbOut(w, v, err)
+	})
+	handle("GET /api/network/connections", func(w http.ResponseWriter, r *http.Request) {
+		v, err := networkConnections()
+		dbOut(w, v, err)
+	})
+}
+
+// --- interfaces, routes, DNS -----------------------------------------------------
+
+type ipRoute struct {
+	Dst, Gateway, Dev string
+}
+
+func networkOverview() shared.NetworkOverview {
+	out := shared.NetworkOverview{Interfaces: []shared.NetInterface{}, DNS: dnsServers(), Routes: []shared.NetRoute{}}
+	var routes []ipRoute
+	for _, fam := range []string{"-4", "-6"} {
+		var part []ipRoute
+		if raw, err := exec.Command("ip", fam, "-j", "route").Output(); err == nil {
+			_ = json.Unmarshal(raw, &part)
+		}
+		for _, r := range part {
+			if strings.HasPrefix(r.Dst, "fe80:") || strings.HasPrefix(r.Dst, "ff00:") || r.Dev == "lo" || r.Dev == "" {
+				continue
+			}
+			routes = append(routes, r)
+		}
+	}
+	defaults := map[string]bool{}
+	for _, r := range routes {
+		if r.Dst == "default" {
+			defaults[r.Dev] = true
+		}
+	}
+	kinds := map[string]string{}
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if i.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		n := shared.NetInterface{Name: i.Name, Up: i.Flags&net.FlagUp != 0, Addresses: []string{}}
+		addrs, _ := i.Addrs()
+		private := len(addrs) > 0
+		for _, a := range addrs {
+			p, err := netip.ParsePrefix(a.String())
+			if err != nil || p.Addr().IsLinkLocalUnicast() {
+				continue
+			}
+			n.Addresses = append(n.Addresses, p.Addr().String())
+			private = private && !publicAddr(p.Addr())
+		}
+		n.Kind = interfaceKind(i.Name, defaults[i.Name], private)
+		kinds[i.Name] = n.Kind
+		// One end of a container's cable: its traffic is docker0's.
+		if strings.HasPrefix(i.Name, "veth") {
+			continue
+		}
+		n.RxBytes, n.TxBytes = ifCounter(i.Name, "rx_bytes"), ifCounter(i.Name, "tx_bytes")
+		out.Interfaces = append(out.Interfaces, n)
+	}
+	for _, r := range routes {
+		out.Routes = append(out.Routes, shared.NetRoute{To: r.Dst, Via: r.Gateway, Dev: r.Dev, Kind: kinds[r.Dev]})
+	}
+	return out
+}
+
+func interfaceKind(name string, isDefault, private bool) string {
+	switch {
+	case isDefault:
+		return "internet"
+	case strings.HasPrefix(name, "beacle"):
+		return "beacle"
+	case strings.HasPrefix(name, "tailscale"):
+		return "tailscale"
+	case strings.HasPrefix(name, "docker"), strings.HasPrefix(name, "br-"), strings.HasPrefix(name, "veth"),
+		strings.HasPrefix(name, "podman"), strings.HasPrefix(name, "cni"):
+		return "containers"
+	case private:
+		return "private"
+	}
+	return "other"
+}
+
+func ifCounter(name, what string) uint64 {
+	b, _ := os.ReadFile("/sys/class/net/" + name + "/statistics/" + what)
+	return mustParseUint(strings.TrimSpace(string(b)))
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicAddr reports whether the internet can route to a.
+func publicAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
+}
+
+// dnsServers reads who answers DNS here and times one lookup against each.
+func dnsServers() []shared.DNSServer {
+	source := "/etc/resolv.conf"
+	list := nameservers(source)
+	// systemd-resolved puts its own stub there; the real servers are here.
+	if len(list) == 1 && list[0] == "127.0.0.53" {
+		if real := nameservers("/run/systemd/resolve/resolv.conf"); len(real) > 0 {
+			list, source = real, "systemd-resolved"
+		}
+	}
+	out := make([]shared.DNSServer, len(list))
+	var wg sync.WaitGroup
+	for i, s := range list {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = shared.DNSServer{Server: s, MS: dnsTime(s), Source: source}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+func nameservers(file string) []string {
+	b, _ := os.ReadFile(file)
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "nameserver" {
+			out = append(out, f[1])
+		}
+	}
+	return out
+}
+
+func dnsTime(server string) float64 {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
+	}}
+	start := time.Now()
+	// The root's name servers: every resolver knows them, and it names nobody.
+	if _, err := r.LookupNS(ctx, "."); err != nil {
+		return -1
+	}
+	return float64(time.Since(start).Microseconds()) / 1000
+}
+
+// --- ports -----------------------------------------------------------------------
+
+func networkPorts(col Collector) ([]shared.NetPort, error) {
+	raw, err := exec.Command("ss", "-tulnpH").Output()
+	if err != nil {
+		return nil, fmt.Errorf("ss: %v", err)
+	}
+	ports := parseListeners(string(raw))
+	st, fwErr := col.FirewallStatus()
+	var containers []shared.ContainerInfo
+	if slices.ContainsFunc(ports, func(p shared.NetPort) bool { return p.Process == "docker-proxy" }) {
+		containers = col.Docker().Containers
+	}
+	v6 := ipv6Hole(st)
+	for i := range ports {
+		p := &ports[i]
+		for _, n := range st.ProtectedPorts {
+			p.Protected = p.Protected || n == p.Port
+		}
+		p.StartedBy = unitOf(p.PID)
+		p.Firewall = st.Backend
+		if p.Process == "docker-proxy" {
+			p.StartedBy = "container " + containerOf(containers, p.Port, p.Protocol)
+			dockerReach(p)
+			continue
+		}
+		if fwErr != nil {
+			st = shared.FirewallStatus{Backend: st.Backend, Enabled: true, Rules: []shared.FirewallRule{{Action: "other", Raw: fwErr.Error()}}}
+		}
+		portReach(p, st)
+		if v6 && p.Reach != "internet" && p.Reach != "server" && listensPublicV6(p.Addresses) {
+			p.Reach, p.Why, p.Detail = "internet", "ipv6", ""
+		}
+	}
+	return ports, nil
+}
+
+// parseListeners reads `ss -tulnpH` into one entry per port, with every
+// address it listens on: 127.0.0.1 and 0.0.0.0 are very different answers.
+func parseListeners(out string) []shared.NetPort {
+	idx := map[string]int{}
+	ports := []shared.NetPort{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 6 || (f[0] != "tcp" && f[0] != "udp") {
+			continue
+		}
+		addr, port := splitListenAddr(f[4])
+		if port == 0 {
+			continue
+		}
+		addr, _, _ = strings.Cut(addr, "%")
+		pid, name := parseSSUsers(strings.Join(f[6:], " "))
+		key := f[0] + "/" + strconv.Itoa(port) + "/" + name
+		i, ok := idx[key]
+		if !ok {
+			i = len(ports)
+			idx[key] = i
+			ports = append(ports, shared.NetPort{Port: port, Protocol: f[0], PID: pid, Process: name})
+		}
+		if !slices.Contains(ports[i].Addresses, addr) {
+			ports[i].Addresses = append(ports[i].Addresses, addr)
+		}
+	}
+	sort.SliceStable(ports, func(i, j int) bool { return ports[i].Port < ports[j].Port })
+	return ports
+}
+
+// unitOf names the systemd unit a process belongs to.
+func unitOf(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	for _, l := range strings.Split(string(b), "\n") {
+		parts := strings.Split(l, "/")
+		for i := len(parts) - 1; i > 0; i-- {
+			if strings.HasSuffix(parts[i], ".service") || strings.HasSuffix(parts[i], ".scope") {
+				return parts[i]
+			}
+		}
+	}
+	return ""
+}
+
+func containerOf(list []shared.ContainerInfo, port int, proto string) string {
+	for _, c := range list {
+		for _, p := range c.Ports {
+			if p.PublicPort == port && (p.Protocol == "" || p.Protocol == proto) {
+				return c.Name
+			}
+		}
+	}
+	return "?"
+}
+
+// boundTo sorts listening addresses: everywhere, or only these other ones.
+func boundTo(addrs []string) (everywhere bool, only []string) {
+	for _, a := range addrs {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || ip.IsUnspecified() || publicAddr(ip) {
+			return true, nil
+		}
+		if !ip.Unmap().IsLoopback() {
+			only = append(only, a)
+		}
+	}
+	return false, only
+}
+
+// dockerReach: Docker forwards a published port before the INPUT rules that
+// ufw, firewalld and iptables show, so those rules do not protect it.
+func dockerReach(p *shared.NetPort) {
+	everywhere, only := boundTo(p.Addresses)
+	switch {
+	case !everywhere && len(only) == 0:
+		p.Reach, p.Why = "server", "loopback"
+	case !everywhere:
+		p.Reach, p.Why, p.Detail = "some", "address", strings.Join(only, ", ")
+	default:
+		p.Reach, p.Why = "internet", "docker"
+		if out, err := runCmd(5*time.Second, "iptables", "-S", "DOCKER-USER"); err == nil {
+			for _, l := range strings.Split(out, "\n") {
+				if strings.HasPrefix(l, "-A") && !strings.HasSuffix(strings.TrimSpace(l), "-j RETURN") {
+					p.Why = "docker_rules"
+				}
+			}
+		}
+	}
+}
+
+var (
+	plainPortRe = regexp.MustCompile(`^[0-9:,-]*$`)
+	// Conditions the firewall listing does not break out into fields.
+	fwConditionRe = regexp.MustCompile(` ! | -d | --sport| -m (limit|recent|set|mac|owner|connlimit|hashlimit|time) `)
+	fwStateRe     = regexp.MustCompile(` --(ct)?state \S+`)
+)
+
+// portReach decides who gets through to a port of this host, going through
+// the rules in order as the firewall does. It says "unknown" rather than
+// call a port closed when a rule it cannot read might let someone in.
+func portReach(p *shared.NetPort, st shared.FirewallStatus) {
+	everywhere, only := boundTo(p.Addresses)
+	if !everywhere && len(only) == 0 {
+		p.Reach, p.Why = "server", "loopback"
+		return
+	}
+	if !everywhere {
+		p.Reach, p.Why, p.Detail = "some", "address", strings.Join(only, ", ")
+		return
+	}
+	if !st.Enabled || st.Backend == fwBackendNone {
+		p.Reach, p.Why = "internet", "no_firewall"
+		return
+	}
+	var some []string
+	unsure := false
+	settle := func(open bool, why string) {
+		switch {
+		case open:
+			p.Reach, p.Why = "internet", why
+		case unsure:
+			p.Reach, p.Why = "unknown", "unknown"
+		case len(some) > 0:
+			p.Reach, p.Why, p.Detail = "some", "rule", strings.Join(some, ", ")
+		default:
+			p.Reach, p.Why = "nobody", why
+		}
+	}
+	rules := st.Rules
+	if st.Backend == fwBackendFirewalld {
+		// firewalld looks at every deny before any allow.
+		rules = slices.Clone(rules)
+		sort.SliceStable(rules, func(i, j int) bool { return rules[i].Action == "deny" && rules[j].Action != "deny" })
+	}
+	for _, r := range rules {
+		if r.Interface == "lo" || (r.Proto != "any" && r.Proto != "" && r.Proto != p.Protocol && r.Proto != "all") {
+			continue
+		}
+		readable := plainPortRe.MatchString(r.Port)
+		if readable && !fwPortCovers(r.Port, p.Port) {
+			continue
+		}
+		raw := " " + r.Raw + " "
+		if m := fwStateRe.FindString(raw); m != "" {
+			if !strings.Contains(m, "NEW") {
+				continue // answers to connections made from here
+			}
+			raw = strings.Replace(raw, m, " ", 1)
+		}
+		conditional := !readable || fwConditionRe.MatchString(raw)
+		switch r.Action {
+		case "allow":
+			switch {
+			case conditional:
+				unsure = true
+			case r.Interface != "":
+				some = append(some, r.Interface)
+			case r.Source != "" && r.Source != "0.0.0.0/0" && r.Source != "::/0":
+				if !slices.Contains(some, r.Source) {
+					some = append(some, r.Source)
+				}
+			default:
+				settle(true, "rule")
+				return
+			}
+		case "deny":
+			if !conditional && r.Interface == "" && r.Source == "" {
+				settle(false, "rule")
+				return
+			}
+		default:
+			if !knownChain(r.Raw) {
+				unsure = true
+			}
+		}
+	}
+	settle(st.DefaultIncoming == "allow", "default")
+}
+
+// knownChain: chains of programs that only block, or only let in their own
+// traffic, and so do not open a port.
+func knownChain(raw string) bool {
+	for _, c := range []string{"-j ts-", "-j f2b-", "-j DOCKER", "-j LIBVIRT_", "-j LOG", "-j NFLOG", "-j CONNMARK", "-j MARK"} {
+		if strings.Contains(raw, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func listensPublicV6(addrs []string) bool {
+	for _, a := range addrs {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || (ip.Is6() && !ip.Is4In6() && (ip.IsUnspecified() || publicAddr(ip))) {
+			return true
+		}
+	}
+	return false
+}
+
+// ipv6Hole: iptables rules are IPv4 only. With a public IPv6 address and an
+// ip6tables that filters nothing, a "closed" port is open over IPv6.
+func ipv6Hole(st shared.FirewallStatus) bool {
+	if st.Backend != fwBackendIptables {
+		return false
+	}
+	addrs, _ := net.InterfaceAddrs()
+	if !slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		p, err := netip.ParsePrefix(a.String())
+		return err == nil && p.Addr().Is6() && publicAddr(p.Addr())
+	}) {
+		return false
+	}
+	out, err := runCmd(5*time.Second, "ip6tables", "-S", "INPUT")
+	return err == nil && !iptablesFilters(out)
+}
+
+// --- connections -----------------------------------------------------------------
+
+func networkConnections() ([]shared.NetConnection, error) {
+	raw, err := exec.Command("ss", "-tnpH", "state", "established").Output()
+	if err != nil {
+		return nil, fmt.Errorf("ss: %v", err)
+	}
+	listen, err := exec.Command("ss", "-tlnH").Output()
+	if err != nil {
+		return nil, fmt.Errorf("ss: %v", err)
+	}
+	ours := map[int]bool{}
+	for _, l := range strings.Split(string(listen), "\n") {
+		if f := strings.Fields(l); len(f) >= 4 {
+			_, port := splitListenAddr(f[3])
+			ours[port] = true
+		}
+	}
+	return parseConnections(string(raw), ours, sshdPorts()), nil
+}
+
+func parseConnections(out string, ours map[int]bool, sshPorts []int) []shared.NetConnection {
+	idx := map[string]int{}
+	list := []shared.NetConnection{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		_, lport := splitListenAddr(f[2])
+		peer, pport := splitListenAddr(f[3])
+		peer, _, _ = strings.Cut(peer, "%")
+		ip, err := netip.ParseAddr(peer)
+		if err != nil || ip.Unmap().IsLoopback() {
+			continue
+		}
+		_, name := parseSSUsers(strings.Join(f[4:], " "))
+		c := shared.NetConnection{Address: ip.Unmap().String(), Port: pport, Process: name}
+		if ours[lport] {
+			c.Inbound, c.Port = true, lport
+			c.SSH = slices.Contains(sshPorts, lport) || strings.HasPrefix(name, "sshd")
+		}
+		key := fmt.Sprintf("%s/%d/%v/%s", c.Address, c.Port, c.Inbound, name)
+		if i, ok := idx[key]; ok {
+			list[i].Count++
+			continue
+		}
+		c.Count = 1
+		idx[key] = len(list)
+		list = append(list, c)
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Count > list[j].Count })
+	return list
+}
+
+// guardAddress refuses to block an address that someone administering this
+// server is using, or a range that holds one.
+func guardAddress(source string) error {
+	p, err := netip.ParsePrefix(source)
+	if err != nil {
+		a, err := netip.ParseAddr(source)
+		if err != nil {
+			return fmt.Errorf("%q is not an address", source)
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits())
+	conns, err := networkConnections()
+	if err != nil {
+		return err
+	}
+	for _, c := range conns {
+		if a, err := netip.ParseAddr(c.Address); err == nil && c.SSH && p.Contains(a) {
+			return fmt.Errorf("someone is signed in over SSH from %s right now, so Beacle does not block it", c.Address)
+		}
+	}
+	mine, _ := net.InterfaceAddrs()
+	for _, m := range mine {
+		if a, err := netip.ParsePrefix(m.String()); err == nil && p.Contains(a.Addr()) {
+			return fmt.Errorf("%s is this server's own address", a.Addr())
+		}
+	}
+	if p.Addr().IsLoopback() || cgnat.Overlaps(p) {
+		return fmt.Errorf("%s is a Tailscale or local address; Beacle itself may come in that way", source)
+	}
+	return nil
+}

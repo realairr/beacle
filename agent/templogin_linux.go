@@ -283,6 +283,9 @@ func sshdDropIn(users []string) string {
 }
 
 func findSshd() string {
+	// sshd checks nothing without this folder, and one started by a socket
+	// has none until the first connection.
+	_ = os.MkdirAll("/run/sshd", 0o755)
 	if p, err := exec.LookPath("sshd"); err == nil {
 		return p
 	}

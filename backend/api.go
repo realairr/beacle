@@ -522,8 +522,8 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(rest, "ssh/") {
 			detail = tempLoginUser(respBody) // the answer carries the password
 		}
-		if strings.HasPrefix(rest, "databases/") && ok {
-			detail = dbTarget(bodyBytes) // so do answers about database users
+		if (strings.HasPrefix(rest, "databases/") || strings.HasPrefix(rest, "security/")) && ok {
+			detail = requestTarget(bodyBytes) // so do answers about new users
 		}
 		s.logAction(entry.VPS, r.Method+" "+path, detail, ok)
 	}
@@ -542,15 +542,20 @@ func tempLoginUser(resp []byte) string {
 	return l.User
 }
 
-// dbTarget names the database, user or file a databases/* request was about.
-func dbTarget(body []byte) string {
+// requestTarget names what a databases/* or security/* request was about.
+func requestTarget(body []byte) string {
 	var req struct {
-		Name     string `json:"name"`
-		Database string `json:"database"`
-		Path     string `json:"path"`
+		Name        string `json:"name"`
+		User        string `json:"user"`
+		Database    string `json:"database"`
+		Path        string `json:"path"`
+		Jail        string `json:"jail"`
+		Address     string `json:"address"`
+		Fingerprint string `json:"fingerprint"`
 	}
 	_ = json.Unmarshal(body, &req)
-	return strings.TrimSpace(strings.Join([]string{req.Name, req.Database, req.Path}, " "))
+	return strings.Join(strings.Fields(strings.Join([]string{
+		req.Name, req.User, req.Database, req.Path, req.Jail, req.Address, req.Fingerprint}, " ")), " ")
 }
 
 // fsTarget names the file an fs/* request touched, for the action log.

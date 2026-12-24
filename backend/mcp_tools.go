@@ -370,6 +370,13 @@ func proxySpec(a mcpArgs) any {
 	return shared.ProxySiteRequest{Domain: a.str("domain"), Upstream: a.str("upstream"), EnableSSL: a.flag("ssl")}
 }
 
+var mcpBanParams = []mcpParam{
+	{Name: "address", Type: "string", Desc: "IP address or CIDR", Required: true},
+	{Name: "jail", Type: "string", Desc: "Jail name from security_overview, usually sshd", Required: true},
+}
+
+func mcpBan(a mcpArgs) any { return shared.Ban{Address: a.str("address"), Jail: a.str("jail")} }
+
 // mcpTools is every tool, in the order Settings shows them.
 var mcpTools = []mcpTool{
 	{Name: "list_servers", Group: "system", Desc: "Servers you may use, with your access to each: read, full, or custom with the tools listed."},
@@ -483,6 +490,16 @@ var mcpTools = []mcpTool{
 	{Name: "delete_cron", Group: "cron", Write: true, Desc: "Delete a cron job.", Params: []mcpParam{
 		{Name: "id", Type: "string", Desc: "Id from list_cron", Required: true},
 	}, Run: act("DELETE", "system/cron/:id", nil)},
+
+	{Name: "network_info", Group: "network", Desc: "Network interfaces with traffic since boot, DNS servers with their answer time (-1: no answer), and routes.", Run: get("network")},
+	{Name: "port_exposure", Group: "network", Desc: "Listening ports and who can reach each one, worked out from the address and the firewall rules. A firewall at the hosting provider is not visible.", Params: []mcpParam{filterParam}, Run: get("network/ports")},
+	{Name: "list_connections", Group: "network", Desc: "Open TCP connections by address.", Params: []mcpParam{filterParam}, Run: get("network/connections")},
+
+	{Name: "security_overview", Group: "security", Desc: "SSH logins and failed attempts, Fail2Ban rules and bans, users who can sign in and their SSH keys.", Run: get("security")},
+	{Name: "ban_address", Group: "security", Write: true, Desc: "Ban an address with Fail2Ban. One that someone is signed in from over SSH is refused.", Params: mcpBanParams,
+		Run: act("POST", "security/bans", mcpBan)},
+	{Name: "unban_address", Group: "security", Write: true, Desc: "Lift a Fail2Ban ban.", Params: mcpBanParams,
+		Run: act("POST", "security/bans/delete", mcpBan)},
 
 	{Name: "firewall_status", Group: "firewall", Desc: "The active firewall (ufw, firewalld, iptables, nftables), its rules and default policy.", Run: get("firewall/status")},
 	{Name: "add_firewall_rule", Group: "firewall", Write: true, Desc: "Allow or deny a port or an address. Rules that would cut off SSH or Beacle are refused.", Params: []mcpParam{
