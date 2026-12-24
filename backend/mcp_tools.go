@@ -549,13 +549,13 @@ var mcpTools = []mcpTool{
 	}, Run: act("POST", "databases/engine/:engine/backup", func(a mcpArgs) any {
 		return shared.DBBackupRequest{Database: a.str("database"), Dir: a.str("folder")}
 	})},
-	{Name: "restore_database", Group: "databases", Write: true, Desc: "Start a restore from a backup file on the server. With replace the database goes back to the backup (its current state is saved first); without it the data goes into a new database.", Params: []mcpParam{
+	{Name: "restore_database", Group: "databases", Write: true, Desc: "Start a restore from a backup Beacle made on this server. With replace the database goes back to the backup (its current state is saved first); without it the data goes into a new database.", Params: []mcpParam{
 		dbEngineParam,
 		{Name: "path", Type: "string", Desc: "Backup path from list_databases", Required: true},
 		{Name: "database", Type: "string", Desc: "Database to replace, or the name of the new one", Required: true},
 		{Name: "replace", Type: "boolean", Desc: "Replace an existing database"},
 	}, Run: act("POST", "databases/engine/:engine/restore", func(a mcpArgs) any {
-		return shared.DBRestoreRequest{Path: a.str("path"), Database: a.str("database"), Replace: a.flag("replace")}
+		return shared.DBRestoreRequest{Path: a.str("path"), Database: a.str("database"), Replace: a.flag("replace"), OwnOnly: true}
 	})},
 	{Name: "delete_database", Group: "databases", Write: true, Desc: "Delete a database. A backup is made first; without it nothing is deleted.", Params: []mcpParam{
 		dbEngineParam,

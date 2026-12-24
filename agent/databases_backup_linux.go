@@ -151,15 +151,16 @@ func (d *diskWriter) Write(p []byte) (int, error) {
 	return d.f.Write(p)
 }
 
-// dump writes db as gzipped SQL and describes it.
-func (m *dbManager) dump(ctx context.Context, j *dbJob, e *dbEngine, db, reason string, w io.Writer) (*shared.DBBackup, error) {
-	args := []string{"-w", "-d", pgConn(db)}
+// dump writes db as gzipped SQL and describes it. from is the name it has at
+// the moment.
+func (m *dbManager) dump(ctx context.Context, j *dbJob, e *dbEngine, db, from, reason string, w io.Writer) (*shared.DBBackup, error) {
+	args := []string{"-w", "-d", pgConn(from)}
 	if e.Kind == shared.DBMySQL {
 		args = []string{"--single-transaction", "--quick", "--routines", "--events", "--hex-blob", "--default-character-set=utf8mb4"}
 		if e.Name == "MySQL" {
 			args = append(args, "--no-tablespaces", "--set-gtid-purged=OFF")
 		}
-		args = append(args, "--", db)
+		args = append(args, "--", from)
 	}
 	c, err := e.cmd(ctx, "dump", args...)
 	if err != nil {
@@ -204,6 +205,7 @@ func (m *dbManager) dump(ctx context.Context, j *dbJob, e *dbEngine, db, reason 
 
 var (
 	dbFileSafe = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+	dbPartName = regexp.MustCompile(`^\.beacle-[0-9a-f]{16}\.part$`)
 	dbFileName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,150}\.sql\.gz$`)
 )
 
@@ -311,7 +313,7 @@ func finishPart(f *os.File, b *shared.DBBackup) error {
 	return errors.Join(err, mf.Close())
 }
 
-func (m *dbManager) dumpToFile(ctx context.Context, j *dbJob, e *dbEngine, db, reason, dir string) (*shared.DBBackup, error) {
+func (m *dbManager) dumpToFile(ctx context.Context, j *dbJob, e *dbEngine, db, from, reason, dir string) (*shared.DBBackup, error) {
 	dir, err := m.backupDir(dir)
 	if err != nil {
 		return nil, err
@@ -322,7 +324,7 @@ func (m *dbManager) dumpToFile(ctx context.Context, j *dbJob, e *dbEngine, db, r
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	b, err := m.dump(ctx, j, e, db, reason, &diskWriter{f: f})
+	b, err := m.dump(ctx, j, e, db, from, reason, &diskWriter{f: f})
 	if err != nil {
 		return nil, err
 	}
@@ -352,11 +354,11 @@ func (m *dbManager) backup(e *dbEngine, req shared.DBBackupRequest) (shared.DBJo
 	return m.start(e.ID, "backup", req.Database, func(ctx context.Context, j *dbJob) error {
 		m.phase(j, "dump")
 		if req.Send == nil {
-			_, err := m.dumpToFile(ctx, j, e, req.Database, shared.DBBackupManual, req.Dir)
+			_, err := m.dumpToFile(ctx, j, e, req.Database, req.Database, shared.DBBackupManual, req.Dir)
 			return err
 		}
 		b, err := sendBackup(ctx, *req.Send, func(w io.Writer) (*shared.DBBackup, error) {
-			return m.dump(ctx, j, e, req.Database, shared.DBBackupManual, w)
+			return m.dump(ctx, j, e, req.Database, req.Database, shared.DBBackupManual, w)
 		})
 		m.update(j, func() { j.Backup = b })
 		return err
@@ -635,7 +637,7 @@ func (m *dbManager) sendFile(to shared.DBSend) (shared.DBJob, error) {
 	name := dbFileSafe.ReplaceAllString(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(p), ".gz"), ".sql"), "_")
 	return m.start("send-"+p, "send", name, func(ctx context.Context, j *dbJob) error {
 		m.phase(j, "check")
-		f, err := checkDBFile(ctx, p, &j.bytes)
+		f, err := checkDBFile(ctx, p, "", &j.bytes)
 		if err != nil {
 			return err
 		}
@@ -691,7 +693,9 @@ type dbFile struct {
 	raw  int64
 	// roles the file hands things to (PostgreSQL)
 	roles []string
-	meta  *shared.DBBackup
+	// databases it writes to by name (MySQL)
+	dbs  []string
+	meta *shared.DBBackup
 }
 
 func (f *dbFile) open() (io.Reader, *os.File, error) {
@@ -711,16 +715,10 @@ func (f *dbFile) open() (io.Reader, *os.File, error) {
 	return br, h, nil
 }
 
-var (
-	pgRoleLine  = regexp.MustCompile(`^(?:ALTER .* OWNER TO|GRANT .* TO|REVOKE .* FROM|SET SESSION AUTHORIZATION) ("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*)(?: WITH GRANT OPTION)?;`)
-	pgForRole   = regexp.MustCompile(`^ALTER DEFAULT PRIVILEGES FOR ROLE ("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*) .* (?:TO|FROM) ("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*);`)
-	wholeDBLine = regexp.MustCompile(`(?i)^(?:/\*!\d+ )?(?:USE |(?:CREATE|DROP|ALTER) DATABASE )|^\\(?:connect|c) `)
-)
-
 // check reads the whole file before anything is touched: that it unpacks, is
-// complete, is for this kind of engine and holds one database, not commands
-// that would switch to another one halfway.
-func checkDBFile(ctx context.Context, p string, count *atomic.Int64) (*dbFile, error) {
+// complete and holds one database, not commands that would switch to another
+// one halfway. kind is what it is read as when it does not say itself.
+func checkDBFile(ctx context.Context, p, kind string, count *atomic.Int64) (*dbFile, error) {
 	f := &dbFile{path: p}
 	st, err := os.Stat(p)
 	if err != nil {
@@ -750,8 +748,9 @@ func checkDBFile(ctx context.Context, p string, count *atomic.Int64) (*dbFile, e
 		return nil, fmt.Errorf("the file cannot be unpacked: %w", err)
 	}
 	defer h.Close()
-	br := bufio.NewReaderSize(r, 256<<10)
-	head, _ := br.Peek(16 << 10)
+	var raw atomic.Int64
+	scan := newSQLScan(io.TeeReader(r, io.MultiWriter(countWriter{io.Discard, &raw}, countWriter{io.Discard, count})), kind)
+	head, _ := scan.br.Peek(16 << 10)
 	switch {
 	case bytes.HasPrefix(head, []byte("PGDMP")):
 		return nil, errors.New("this is a pg_dump custom-format file; make a plain SQL one (pg_dump without -Fc)")
@@ -765,55 +764,28 @@ func checkDBFile(ctx context.Context, p string, count *atomic.Int64) (*dbFile, e
 		return nil, errors.New("this is not an SQL file")
 	}
 	own := bytes.Contains(head, []byte("-- MySQL dump")) || bytes.Contains(head, []byte("-- MariaDB dump")) || f.kind == shared.DBPostgres
-	complete, inCopy, start := false, false, true
-	roles := map[string]bool{}
-	for {
-		// Rows can be megabytes long; only the start of a line matters.
-		chunk, err := br.ReadSlice('\n')
-		f.raw += int64(len(chunk))
-		count.Add(int64(len(chunk)))
-		if start && len(chunk) > 0 {
-			line := bytes.TrimRight(chunk, "\r\n")
-			switch {
-			case inCopy:
-				inCopy = string(line) != `\.`
-			case f.kind == shared.DBPostgres && bytes.HasPrefix(line, []byte("COPY ")) && bytes.HasSuffix(line, []byte(" FROM stdin;")):
-				inCopy = true
-			case bytes.HasPrefix(line, []byte("-- Dump completed")), bytes.HasPrefix(line, []byte("-- PostgreSQL database dump complete")):
-				complete = true
-			case len(line) < 4096 && wholeDBLine.Match(line):
-				return nil, errors.New("this file names its own database (" + string(line[:min(len(line), 60)]) + "), so it could overwrite another one; make it again without --databases or -C")
-			case f.kind == shared.DBPostgres && len(line) < 4096:
-				for _, re := range []*regexp.Regexp{pgForRole, pgRoleLine} {
-					if hit := re.FindSubmatch(line); hit != nil {
-						for _, role := range hit[1:] {
-							roles[string(role)] = true
-						}
-						break
-					}
-				}
-			}
-		}
-		start = !errors.Is(err, bufio.ErrBufferFull)
-		if err == io.EOF {
-			break
-		}
-		if err != nil && start {
-			return nil, fmt.Errorf("the file is damaged: %w", err)
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	if f.kind != "" {
+		kind, scan.my = f.kind, f.kind == shared.DBMySQL
 	}
-	if own && !complete {
+	if kind == "" {
+		// Only on its way to another server, which checks it as what it is for.
+		_, err = io.Copy(io.Discard, scan.br)
+	} else {
+		err = scan.run(ctx)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, gzip.ErrChecksum), errors.Is(err, io.ErrUnexpectedEOF):
+		return nil, fmt.Errorf("the file is damaged: %w", err)
+	case err != nil:
+		return nil, err
+	case own && !scan.complete:
 		return nil, errors.New("the file is cut off: its end is missing")
 	}
-	for r := range roles {
-		if r != "PUBLIC" && r != "CURRENT_USER" && r != "SESSION_USER" {
-			f.roles = append(f.roles, r)
-		}
-	}
-	slices.Sort(f.roles)
+	f.raw = raw.Load()
+	f.roles = sortedNames(scan.roles, "PUBLIC", "CURRENT_USER", "SESSION_USER")
+	f.dbs = sortedNames(scan.dbs)
 	return f, nil
 }
 
@@ -823,7 +795,13 @@ func (e *dbEngine) load(ctx context.Context, j *dbJob, f *dbFile, db string) err
 		return err
 	}
 	defer h.Close()
-	c, err := e.cmd(ctx, "client", e.clientArgs(db)...)
+	args := e.clientArgs(db)
+	if e.Kind == shared.DBMySQL {
+		// Without these the client itself runs "system …" lines and reads local
+		// files, as root.
+		args = append(args, "--binary-mode", "--local-infile=0")
+	}
+	c, err := e.cmd(ctx, "client", args...)
 	if err != nil {
 		return err
 	}
@@ -850,6 +828,11 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 	if _, err := os.Stat(p); err != nil {
 		return none, err
 	}
+	if req.OwnOnly {
+		if _, err := m.stored(p); err != nil {
+			return none, errors.New("only backups Beacle made can be restored this way; restore other files in the app")
+		}
+	}
 	d, err := m.detail(e)
 	if err != nil {
 		return none, err
@@ -874,12 +857,17 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 			defer func() { _, _ = os.Remove(p), os.Remove(p+".json") }()
 		}
 		m.phase(j, "check")
-		f, err := checkDBFile(ctx, p, &j.bytes)
+		f, err := checkDBFile(ctx, p, e.Kind, &j.bytes)
 		if err != nil {
 			return err
 		}
 		if f.kind != "" && f.kind != e.Kind {
 			return fmt.Errorf("this file is from another kind of database, not from %s", e.Name)
+		}
+		for _, db := range f.dbs {
+			if db != req.Database {
+				return fmt.Errorf("this file writes to a database it names itself, %s, not to the one chosen here", db)
+			}
 		}
 		if free, _ := diskFree(e.DataMount); free < uint64(f.raw)*3/2+dbKeepFree {
 			return fmt.Errorf("not enough free disk space: the unpacked file has %d MB", f.raw>>20)
@@ -949,7 +937,7 @@ func (e *dbEngine) pgAddRoles(roles []string) ([]string, error) {
 	return added, nil
 }
 
-func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, d shared.DBDetail, req shared.DBRestoreRequest) error {
+func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, d shared.DBDetail, req shared.DBRestoreRequest) (err error) {
 	like := req.Database
 	if !req.Replace && f.meta != nil && f.meta.VPSID == m.cfg.VPSID && f.meta.Engine == e.ID {
 		like = f.meta.Database
@@ -980,59 +968,83 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		return nil
 	}
 	m.phase(j, "copy")
-	unfreeze, limit, err := m.pgFreeze(j, e, req.Database)
+	aside, thaw, err := m.pgFreeze(j, e, req.Database)
 	if err != nil {
-		return errors.Join(err, e.pgDrop(target))
+		return errors.Join(fmt.Errorf("nothing was replaced: %w", err), e.pgDrop(target))
 	}
-	defer unfreeze()
-	if _, err := m.dumpToFile(ctx, j, e, req.Database, shared.DBBackupBeforeRestore, ""); err != nil {
+	defer func() { err = errors.Join(err, thaw()) }()
+	if _, err := m.dumpToFile(ctx, j, e, req.Database, aside, shared.DBBackupBeforeRestore, ""); err != nil {
 		return errors.Join(fmt.Errorf("could not save the current state first, so nothing was replaced: %w", err), e.pgDrop(target))
 	}
 	m.phase(j, "swap")
-	if err := e.pgSwap(req.Database, target, limit); err != nil {
+	if err := e.pgSwap(req.Database, aside, target); err != nil {
 		return errors.Join(fmt.Errorf("nothing was replaced: %w", err), e.pgDrop(target))
+	}
+	if err := e.pgDrop(aside); err != nil {
+		return fmt.Errorf("the backup is restored, but the old data is still there as %s: %w", aside, err)
 	}
 	return nil
 }
 
-// pgFreeze disconnects apps and keeps them out, so the safety copy holds
-// everything they saved. The returned func lets them back in.
-func (m *dbManager) pgFreeze(j *dbJob, e *dbEngine, db string) (func(), string, error) {
-	rows, err := e.sql("", "SELECT datconnlimit FROM pg_database WHERE datname = "+sqlText(db)+";")
-	if err != nil || len(rows) != 1 {
-		return nil, "", errors.Join(err, errIf(err == nil, "the database is gone"))
+// pgFreeze takes a database away from apps, so the safety copy holds everything
+// they saved: it gets another name until the returned func gives the old one
+// back. A connection limit would not do, superusers ignore it, and in Docker
+// the app usually is one.
+func (m *dbManager) pgFreeze(j *dbJob, e *dbEngine, db string) (string, func() error, error) {
+	rows, err := e.sql("", "SELECT datallowconn FROM pg_database WHERE datname = "+sqlText(db)+";")
+	if err != nil || len(rows) != 1 || rows[0][0] != "t" {
+		return "", nil, errors.Join(err, errIf(err == nil, "the database is gone or takes no connections"))
 	}
-	limit := rows[0][0]
-	m.mark(j, limit)
-	_, err = e.sql("", "ALTER DATABASE "+pgIdent(db)+" CONNECTION LIMIT 0;\n"+pgTerminate+sqlText(db)+";")
-	undo := func() {
-		// After a swap this name is the restored database, which already has
-		// its limit back; setting it again changes nothing.
-		_, err := e.sql("", pgLimit(db, limit))
-		if err == nil || strings.Contains(err.Error(), "does not exist") {
-			m.unmark()
+	aside := "beacle_old_" + dbRandom(4)
+	if err := m.mark(j, dbMark{Aside: aside}); err != nil {
+		return "", nil, err
+	}
+	thaw := m.thaw(j, "the database "+db+" is "+dbStillLocked+", under the name "+aside, func() error { return e.pgBack(db, aside) })
+	for try := 0; ; try++ {
+		_, err = e.sql("", "ALTER DATABASE "+pgIdent(db)+" ALLOW_CONNECTIONS false;\n"+pgTerminate+sqlText(db)+";\n"+
+			"ALTER DATABASE "+pgIdent(db)+" RENAME TO "+pgIdent(aside)+";\nALTER DATABASE "+pgIdent(aside)+" ALLOW_CONNECTIONS true;")
+		if err == nil {
+			return aside, thaw, nil
+		}
+		if try == 2 || !strings.Contains(err.Error(), "being accessed") {
+			return "", nil, errors.Join(err, thaw())
 		}
 	}
-	if err != nil {
-		undo()
-		return nil, "", err
-	}
-	return undo, limit, nil
 }
 
-func pgLimit(db, limit string) string {
-	return "ALTER DATABASE " + pgIdent(db) + " CONNECTION LIMIT " + limit + ";"
-}
-
-// pgSwap gives target the name, rights and settings of db and drops the old
-// one. Renames are transactional: either both happen or neither.
-func (e *dbEngine) pgSwap(db, target, limit string) error {
-	acl, err := e.sql("", `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END, a.privilege_type, a.is_grantable
- FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = `+sqlText(db)+";")
+// pgBack undoes pgFreeze from wherever it, or what came after it, stopped.
+func (e *dbEngine) pgBack(db, aside string) error {
+	rows, err := e.sql("", "SELECT datname FROM pg_database WHERE datname IN ("+sqlText(db)+", "+sqlText(aside)+");")
 	if err != nil {
 		return err
 	}
-	old := "beacle_old_" + dbRandom(4)
+	have := func(name string) bool {
+		return slices.ContainsFunc(rows, func(r []string) bool { return r[0] == name })
+	}
+	q := ""
+	if !have(db) {
+		if !have(aside) {
+			return nil // deleted, as asked
+		}
+		q = "ALTER DATABASE " + pgIdent(aside) + " ALLOW_CONNECTIONS false;\n" + pgTerminate + sqlText(aside) + ";\n" +
+			"ALTER DATABASE " + pgIdent(aside) + " RENAME TO " + pgIdent(db) + ";\n"
+	}
+	_, err = e.sql("", q+"ALTER DATABASE "+pgIdent(db)+" ALLOW_CONNECTIONS true;")
+	return err
+}
+
+// pgSwap gives target the name, rights and settings of db, which waits under
+// the name aside.
+func (e *dbEngine) pgSwap(db, aside, target string) error {
+	limit, err := e.sql("", "SELECT datconnlimit FROM pg_database WHERE datname = "+sqlText(aside)+";")
+	if err != nil || len(limit) != 1 {
+		return errors.Join(err, errIf(err == nil, "the database is gone"))
+	}
+	acl, err := e.sql("", `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END, a.privilege_type, a.is_grantable
+ FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = `+sqlText(aside)+";")
+	if err != nil {
+		return err
+	}
 	q := ""
 	if len(acl) > 0 {
 		q += "REVOKE ALL ON DATABASE " + pgIdent(target) + " FROM PUBLIC;\n"
@@ -1046,23 +1058,12 @@ func (e *dbEngine) pgSwap(db, target, limit string) error {
 			q += ";\n"
 		}
 	}
-	q += "UPDATE pg_db_role_setting SET setdatabase = (SELECT oid FROM pg_database WHERE datname = " + sqlText(target) + ")" +
-		" WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = " + sqlText(db) + ");\n" +
-		"ALTER DATABASE " + pgIdent(db) + " RENAME TO " + pgIdent(old) + ";\n" +
-		"ALTER DATABASE " + pgIdent(target) + " RENAME TO " + pgIdent(db) + ";\n" + pgLimit(db, limit) + "\n"
-	for try := 0; ; try++ {
-		// An app signed in as a superuser ignores the limit and can come back
-		// between the two steps.
-		_, err = e.sql("", pgTerminate+sqlText(db)+" OR datname = "+sqlText(target)+";\nBEGIN;\n"+q+"COMMIT;")
-		if err == nil {
-			break
-		}
-		if try == 4 || !strings.Contains(err.Error(), "being accessed") {
-			return err
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return e.pgDrop(old)
+	_, err = e.sql("", pgTerminate+sqlText(target)+";\nBEGIN;\n"+q+
+		"UPDATE pg_db_role_setting SET setdatabase = (SELECT oid FROM pg_database WHERE datname = "+sqlText(target)+")"+
+		" WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = "+sqlText(aside)+");\n"+
+		"ALTER DATABASE "+pgIdent(target)+" CONNECTION LIMIT "+limit[0][0]+";\n"+
+		"ALTER DATABASE "+pgIdent(target)+" RENAME TO "+pgIdent(db)+";\nCOMMIT;")
+	return err
 }
 
 // --------------------------------------------------- MariaDB, MySQL restore
@@ -1088,16 +1089,19 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		return errors.Join(err, errIf(err == nil, "the database is gone"))
 	}
 	create += " CHARACTER SET " + rows[0][0] + " COLLATE " + rows[0][1] + ";"
-	// A trial load proves the file works before the real data is dropped.
-	m.phase(j, "load")
-	trial := "beacle_restore_" + dbRandom(4)
-	if _, err := e.sql("", "CREATE DATABASE "+myIdent(trial)+";"); err != nil {
-		return err
-	}
-	err = e.load(ctx, j, f, trial)
-	_, dropErr := e.sql("", "DROP DATABASE IF EXISTS "+myIdent(trial)+";")
-	if err = errors.Join(err, dropErr); err != nil {
-		return fmt.Errorf("nothing was replaced: %w", err)
+	// A trial load proves the file works before the real data is dropped. A file
+	// that names this database would write to it already then.
+	if len(f.dbs) == 0 {
+		m.phase(j, "load")
+		trial := "beacle_restore_" + dbRandom(4)
+		if _, err := e.sql("", "CREATE DATABASE "+myIdent(trial)+";"); err != nil {
+			return err
+		}
+		err = e.load(ctx, j, f, trial)
+		_, dropErr := e.sql("", "DROP DATABASE IF EXISTS "+myIdent(trial)+";")
+		if err = errors.Join(err, dropErr); err != nil {
+			return fmt.Errorf("nothing was replaced: %w", err)
+		}
 	}
 	m.phase(j, "copy")
 	thaw, err := m.myFreeze(ctx, j, e, req.Database)
@@ -1105,9 +1109,12 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
 	defer func() { err = errors.Join(err, thaw()) }()
-	safe, err := m.dumpToFile(ctx, j, e, req.Database, shared.DBBackupBeforeRestore, "")
+	safe, err := m.dumpToFile(ctx, j, e, req.Database, req.Database, shared.DBBackupBeforeRestore, "")
 	if err != nil {
 		return fmt.Errorf("could not save the current state first, so nothing was replaced: %w", err)
+	}
+	if err := e.myAlone(req.Database); err != nil {
+		return fmt.Errorf("nothing was replaced: %w", err)
 	}
 	m.phase(j, "swap")
 	fill := func(ctx context.Context, f *dbFile) error {
@@ -1125,28 +1132,77 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	return nil
 }
 
-// myAccounts lists who can use a database: rights on it, or on everything.
-// The account Beacle itself is signed in as stays out.
-// shortcut: rights that come only through a role are not seen; look in mysql.role_edges and roles_mapping when someone uses them
+// myAccounts lists who can use a database: rights on it or on everything, their
+// own or through roles. The account Beacle itself is signed in as stays out.
 func (e *dbEngine) myAccounts(db string) ([][]string, error) {
 	locked := "u.account_locked = 'Y'"
 	where, args := "table_name = 'user' AND column_name = 'account_locked'", ""
+	edges := "SELECT quote(from_user), quote(from_host), quote(to_user), quote(to_host) FROM mysql.role_edges;"
 	if e.Name == "MariaDB" {
 		where = "table_name = 'global_priv'"
 		locked = "EXISTS (SELECT 1 FROM mysql.global_priv g WHERE g.user = u.user AND g.host = u.host AND json_value(g.priv, '$.account_locked') IN ('1', 'true'))"
+		edges = "SELECT quote(role), quote(''), quote(user), quote(host) FROM mysql.roles_mapping;"
 	}
 	// MariaDB before 10.4 and MySQL before 5.7.6 cannot lock an account.
 	rows, err := e.sql("", "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'mysql' AND "+where+";")
 	if err != nil || len(rows) != 1 || rows[0][0] == "0" {
 		return nil, err
 	}
-	for _, t := range []string{"db", "tables_priv"} {
+	for _, t := range []string{"db", "tables_priv", "procs_priv"} {
 		args += " OR EXISTS (SELECT 1 FROM mysql." + t + " p WHERE p.user = u.user AND p.host = u.host AND " + sqlText(db) + " LIKE p.db)"
 	}
-	return e.sql("", `SELECT quote(u.user), quote(u.host) FROM mysql.user u
- WHERE u.user <> '' AND u.host <> '' AND concat(u.user, '@', u.host) <> current_user() AND NOT `+locked+`
+	users, err := e.sql("", `SELECT quote(u.user), quote(u.host),
+ 'Y' IN (u.insert_priv, u.update_priv, u.delete_priv, u.create_priv, u.drop_priv, u.alter_priv)`+args+`,
+ u.user <> '' AND u.host <> '' AND concat(u.user, '@', u.host) <> current_user() AND NOT `+locked+`
  AND u.user <> 'debian-sys-maint' AND u.user NOT LIKE 'mysql.%' AND u.user NOT LIKE 'mariadb.%'
- AND ('Y' IN (u.insert_priv, u.update_priv, u.delete_priv, u.create_priv, u.drop_priv, u.alter_priv)`+args+");")
+ FROM mysql.user u;`)
+	if err != nil {
+		return nil, err
+	}
+	// MySQL 5.7 has no roles.
+	roles, err := e.sql("", edges)
+	if err != nil && !strings.Contains(err.Error(), "doesn't exist") {
+		return nil, err
+	}
+	return myLockable(users, roles), nil
+}
+
+// myLockable picks from (user, host, has rights, may be locked) rows those with
+// rights, also handed on by (role, host, user, host) rows.
+func myLockable(users, roles [][]string) [][]string {
+	has := map[string]bool{}
+	for _, u := range users {
+		if len(u) == 4 && u[2] == "1" {
+			has[u[0]+"@"+u[1]] = true
+		}
+	}
+	for again := true; again; {
+		again = false
+		for _, r := range roles {
+			if len(r) == 4 && has[r[0]+"@"+r[1]] && !has[r[2]+"@"+r[3]] {
+				has[r[2]+"@"+r[3]], again = true, true
+			}
+		}
+	}
+	var out [][]string
+	for _, u := range users {
+		if len(u) == 4 && u[3] == "1" && (has[u[0]+"@"+u[1]] || has["'PUBLIC'@''"]) {
+			out = append(out, u[:2])
+		}
+	}
+	return out
+}
+
+// myAlone makes sure nobody works in the database after everyone who can be
+// locked out is. What is left is an app signed in as root, like Beacle itself.
+// shortcut: watches for a second, so an app that connects as root for a moment now and then, or never picks a database, can be missed; a second admin account for Beacle would close that
+func (e *dbEngine) myAlone(db string) error {
+	look := "SELECT DISTINCT user FROM information_schema.processlist WHERE id <> connection_id() AND command <> 'Daemon' AND db = " + sqlText(db) + ";\nDO sleep(0.01);\n"
+	rows, err := e.sql("", strings.Repeat(look, 100))
+	if err == nil && len(rows) > 0 {
+		err = fmt.Errorf("an app is using %s as %s, an account Beacle cannot lock out, so what it saves now could be lost. Stop that app first, or give it its own user", db, rows[0][0])
+	}
+	return err
 }
 
 const dbStillLocked = "still locked"
@@ -1173,26 +1229,23 @@ func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db stri
 			accounts, users = append(accounts, r[0]+"@"+r[1]), append(users, r[0])
 		}
 	}
-	m.mark(j, "", accounts...)
-	thaw := func() error {
-		var err error
-		for try := range 15 {
-			if try > 0 {
-				time.Sleep(2 * time.Second)
-			}
-			if _, err = e.sql("", myLock(accounts, "UNLOCK")); err == nil {
-				m.unmark()
-				return nil
-			}
+	if err := m.mark(j, dbMark{Accounts: accounts}); err != nil {
+		return nil, err
+	}
+	thaw := m.thaw(j, "these accounts are "+dbStillLocked+": "+strings.Join(accounts, ", "), func() error {
+		if len(accounts) == 0 {
+			return nil
 		}
-		return fmt.Errorf("these accounts are %s: %s; restart the Beacle agent to unlock them (%w)", dbStillLocked, strings.Join(accounts, ", "), err)
+		_, err := e.sql("", myLock(accounts, "UNLOCK"))
+		return err
+	})
+	if len(accounts) > 0 {
+		if _, err = e.sql("", myLock(accounts, "LOCK")); err == nil {
+			err = e.myKick(ctx, users)
+		}
 	}
-	if len(accounts) == 0 {
-		return thaw, nil
-	}
-	_, err = e.sql("", myLock(accounts, "LOCK"))
 	if err == nil {
-		err = e.myKick(ctx, users)
+		err = e.myAlone(db)
 	}
 	if err != nil {
 		return nil, errors.Join(err, thaw())
@@ -1234,25 +1287,26 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 	}
 	return m.start(e.ID, "delete", db, func(ctx context.Context, j *dbJob) (err error) {
 		m.phase(j, "copy")
+		var thaw func() error
+		from := db
 		if e.Kind == shared.DBPostgres {
-			unfreeze, _, err := m.pgFreeze(j, e, db)
-			if err != nil {
-				return err
-			}
-			defer unfreeze()
+			from, thaw, err = m.pgFreeze(j, e, db)
 		} else {
-			var thaw func() error
-			if thaw, err = m.myFreeze(ctx, j, e, db); err != nil {
-				return fmt.Errorf("nothing was deleted: %w", err)
-			}
-			defer func() { err = errors.Join(err, thaw()) }()
+			thaw, err = m.myFreeze(ctx, j, e, db)
 		}
-		if _, err := m.dumpToFile(ctx, j, e, db, shared.DBBackupBeforeDelete, ""); err != nil {
+		if err != nil {
+			return fmt.Errorf("nothing was deleted: %w", err)
+		}
+		defer func() { err = errors.Join(err, thaw()) }()
+		if _, err := m.dumpToFile(ctx, j, e, db, from, shared.DBBackupBeforeDelete, ""); err != nil {
 			return fmt.Errorf("could not back it up first, so nothing was deleted: %w", err)
 		}
 		m.phase(j, "drop")
 		if e.Kind == shared.DBPostgres {
-			return e.pgDrop(db)
+			return e.pgDrop(from)
+		}
+		if err := e.myAlone(db); err != nil {
+			return fmt.Errorf("nothing was deleted: %w", err)
 		}
 		_, err = e.sql("", "DROP DATABASE "+myIdent(db)+";")
 		return err
@@ -1261,52 +1315,83 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 
 // ------------------------------------------------------------ interruptions
 
-// mark notes on disk that a database is closed to apps or half replaced, in
-// case the agent or the server stops right then.
+// dbMark notes on disk that a database is closed to apps or half replaced, in
+// case the agent or the server stops right then. Each job has its own.
 type dbMark struct {
-	Job   shared.DBJob `json:"job"`
-	Limit string       `json:"limit,omitempty"`
+	Job shared.DBJob `json:"job"`
+	// Aside is the name a PostgreSQL database has for the time being.
+	Aside string `json:"aside,omitempty"`
 	// Accounts locked for the time being, quoted for SQL.
 	Accounts []string `json:"accounts,omitempty"`
 }
 
-func (m *dbManager) markFile() string { return filepath.Join(m.cfg.StateDir(), "db-interrupted.json") }
-
-func (m *dbManager) mark(j *dbJob, limit string, accounts ...string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	b, _ := json.Marshal(dbMark{Job: j.DBJob, Limit: limit, Accounts: accounts})
-	_ = os.WriteFile(m.markFile(), b, 0o600)
+func (m *dbManager) markFile(id string) string {
+	return filepath.Join(m.cfg.StateDir(), "db-interrupted-"+id+".json")
 }
 
-func (m *dbManager) unmark() { _ = os.Remove(m.markFile()) }
+func (m *dbManager) mark(j *dbJob, k dbMark) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k.Job = j.DBJob
+	b, _ := json.Marshal(k)
+	return os.WriteFile(m.markFile(j.ID), b, 0o600)
+}
+
+// thaw wraps what lets apps back in: it keeps trying for half a minute, and
+// leaves the mark for the next start when that is not enough.
+func (m *dbManager) thaw(j *dbJob, what string, undo func() error) func() error {
+	return func() error {
+		var err error
+		for try := range 15 {
+			if try > 0 {
+				time.Sleep(2 * time.Second)
+			}
+			if err = undo(); err == nil {
+				_ = os.Remove(m.markFile(j.ID))
+				return nil
+			}
+		}
+		return fmt.Errorf("%s; restart the Beacle agent to undo that (%w)", what, err)
+	}
+}
 
 func (m *dbManager) recoverInterrupted() {
-	b, err := os.ReadFile(m.markFile())
-	var k dbMark
-	if err != nil || json.Unmarshal(b, &k) != nil {
-		return
-	}
-	k.Job.Running, k.Job.Ended = false, time.Now().UTC()
-	k.Job.Error = "the agent stopped in the middle; if data is missing, restore the newest safety copy of " + k.Job.Database
-	m.jobs = append(m.jobs, &dbJob{DBJob: k.Job, cancel: func() {}})
-	undo := myLock(k.Accounts, "UNLOCK")
-	if k.Limit != "" {
-		undo = pgLimit(k.Job.Database, k.Limit)
-	}
-	if undo == "" {
-		m.unmark()
-		return
-	}
-	go func() {
-		for range 60 {
-			if e, err := m.engine(k.Job.Engine); err == nil {
-				if _, err := e.sql("", undo); err == nil || strings.Contains(err.Error(), "does not exist") {
-					m.unmark()
-					return
-				}
+	// Nothing is being written yet, so these are from before.
+	for _, dir := range m.backupDirs() {
+		old, _ := os.ReadDir(dir)
+		for _, f := range old {
+			if dbPartName.MatchString(f.Name()) {
+				_ = os.Remove(filepath.Join(dir, f.Name()))
 			}
-			time.Sleep(10 * time.Second)
 		}
-	}()
+	}
+	found, _ := filepath.Glob(m.markFile("*"))
+	for _, file := range found {
+		b, err := os.ReadFile(file)
+		var k dbMark
+		if err != nil || json.Unmarshal(b, &k) != nil {
+			continue
+		}
+		k.Job.Running, k.Job.Ended = false, time.Now().UTC()
+		k.Job.Error = "the agent stopped in the middle; if data is missing, restore the newest safety copy of " + k.Job.Database
+		m.jobs = append(m.jobs, &dbJob{DBJob: k.Job, cancel: func() {}})
+		go m.undo(file, k)
+	}
+}
+
+func (m *dbManager) undo(file string, k dbMark) {
+	for range 60 {
+		e, err := m.engine(k.Job.Engine)
+		if err == nil && k.Aside != "" {
+			err = e.pgBack(k.Job.Database, k.Aside)
+		}
+		if err == nil && len(k.Accounts) > 0 {
+			_, err = e.sql("", myLock(k.Accounts, "UNLOCK"))
+		}
+		if err == nil {
+			_ = os.Remove(file)
+			return
+		}
+		time.Sleep(10 * time.Second)
+	}
 }

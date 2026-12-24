@@ -381,6 +381,10 @@ type sshdConfig struct {
 	keyFiles   []string
 	allowUsers []string
 	denyUsers  []string
+
+	allowGroups []string
+	denyGroups  []string
+	groups      []string // of the account this was asked for
 }
 
 func sshSettings() sshdConfig {
@@ -394,6 +398,23 @@ func sshSettings() sshdConfig {
 		return sshdConfig{SSHSettings: shared.SSHSettings{Installed: true, Error: cmdError(out, err), RootLogin: "keys", Port: 22}}
 	}
 	return parseSshdT(out)
+}
+
+// forUser is what sshd says for one account, Match blocks included, when it
+// signs in from somewhere on the internet.
+func (c sshdConfig) forUser(name string) sshdConfig {
+	out, err := runCmd(15*time.Second, findSshd(), "-T", "-C",
+		"user="+name+",host=example.com,addr=203.0.113.1,laddr=203.0.113.2,lport="+strconv.Itoa(c.Port))
+	if err != nil {
+		return sshdConfig{denyUsers: []string{"*"}} // no guard may count on it
+	}
+	u := parseSshdT(out)
+	// The keys were read from the files everyone else uses.
+	u.keysOff = u.keysOff || !slices.Equal(u.keyFiles, c.keyFiles)
+	if groups, err := runCmd(15*time.Second, "id", "-Gn", "--", name); err == nil {
+		u.groups = strings.Fields(groups)
+	}
+	return u
 }
 
 func parseSshdT(out string) sshdConfig {
@@ -424,22 +445,26 @@ func parseSshdT(out string) sshdConfig {
 			c.allowUsers = append(c.allowUsers, f[1:]...)
 		case "denyusers":
 			c.denyUsers = append(c.denyUsers, f[1:]...)
+		case "allowgroups":
+			c.allowGroups = append(c.allowGroups, f[1:]...)
+		case "denygroups":
+			c.denyGroups = append(c.denyGroups, f[1:]...)
 		}
 	}
 	return c
 }
 
-// lets reports whether AllowUsers and DenyUsers leave this account in.
-// shortcut: AllowGroups and Match blocks are not looked at.
+// lets reports whether the Allow and Deny lists leave this account in.
 func (c sshdConfig) lets(name string) bool {
-	match := func(list []string) bool {
+	match := func(list []string, names ...string) bool {
 		return slices.ContainsFunc(list, func(p string) bool {
 			p, _, _ = strings.Cut(p, "@")
-			ok, _ := path.Match(p, name)
-			return ok
+			return slices.ContainsFunc(names, func(n string) bool { ok, _ := path.Match(p, n); return ok })
 		})
 	}
-	return !match(c.denyUsers) && (len(c.allowUsers) == 0 || match(c.allowUsers))
+	return !match(c.denyUsers, name) && !match(c.denyGroups, c.groups...) &&
+		(len(c.allowUsers) == 0 || match(c.allowUsers, name)) &&
+		(len(c.allowGroups) == 0 || match(c.allowGroups, c.groups...))
 }
 
 // --- accounts and keys -----------------------------------------------------------
@@ -674,9 +699,14 @@ func usersAndKeys() ([]shared.SystemUser, []shared.SSHKey) {
 }
 
 // adminWayIn reports whether an administrator could still sign in over SSH.
-func adminWayIn(list []person, c sshdConfig) bool {
+// of gives sshd's settings for one account.
+func adminWayIn(list []person, of func(name string) sshdConfig) bool {
 	return slices.ContainsFunc(list, func(p person) bool {
-		if p.locked || p.temporary || (p.rights != "root" && p.rights != "sudo") || !c.lets(p.name) {
+		if p.locked || p.temporary || (p.rights != "root" && p.rights != "sudo") {
+			return false
+		}
+		c := of(p.name)
+		if !c.lets(p.name) {
 			return false
 		}
 		if p.uid == 0 && c.RootLogin == "no" {
@@ -757,7 +787,7 @@ func removeKey(name, fingerprint string) error {
 	if len(p.keys) == before {
 		return fmt.Errorf("%s does not have this key any more", name)
 	}
-	if !adminWayIn(list, c) {
+	if !adminWayIn(list, c.forUser) {
 		return errLastWayIn
 	}
 	for _, f := range p.keyFiles(c) {
@@ -795,7 +825,7 @@ func lockUser(name string, lock bool) error {
 	expire := ""
 	if lock {
 		list[i].locked = true
-		if !adminWayIn(list, c) {
+		if !adminWayIn(list, c.forUser) {
 			return errLastWayIn
 		}
 		// An expired account refuses keys too; a locked password does not.

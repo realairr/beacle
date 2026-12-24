@@ -141,6 +141,9 @@ type DBRestoreRequest struct {
 	Database string `json:"database"`
 	// Staged marks Path as a temporary copy to delete afterwards.
 	Staged bool `json:"staged,omitempty"`
+	// OwnOnly refuses files Beacle did not make: SQL can do anything the
+	// database administrator can, which is more than an AI agent was given.
+	OwnOnly bool `json:"own_only,omitempty"`
 }
 
 const DBBackupDir = "/var/backups/beacle-db"

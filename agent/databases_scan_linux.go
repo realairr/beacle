@@ -1,0 +1,340 @@
+//go:build linux
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+
+	"beacle/shared"
+)
+
+// sqlScan walks through an SQL file the way psql and mysql split it, so a line
+// inside a text, a comment or a function body is not taken for a command.
+//
+// It catches files made for something else than one database, and commands for
+// the client program. It is no sandbox: a restore runs as the database
+// administrator, and SQL can do whatever that account can.
+type sqlScan struct {
+	br *bufio.Reader
+	my bool
+
+	stmt     []byte  // the statement so far, without comments
+	last     [2]byte // the bytes just before, also when stmt is full
+	delim    []byte
+	noEscape bool // MySQL's NO_BACKSLASH_ESCAPES
+	escaped  bool // the last string was E'', which goes on after a newline
+	newline  bool
+
+	complete bool // the closing line of a dump was there
+	roles    map[string]bool
+	dbs      map[string]bool // databases named in front of a table
+}
+
+// Longer than any COPY line with its columns; the rest of a statement is only
+// walked through.
+const sqlKeep = 128 << 10
+
+const (
+	myAnyName = "(?:`(?:[^`]|``)+`|\"[^\"]+\"|'[^']*'|[\\w$]+)"
+	pgAnyName  = `("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*)`
+)
+
+var (
+	pgRoleStmt = regexp.MustCompile(`(?s)^(?:ALTER .* OWNER TO|GRANT .* TO|REVOKE .* FROM|SET SESSION AUTHORIZATION) ` + pgAnyName + `(?: WITH GRANT OPTION)?$`)
+	pgForRole  = regexp.MustCompile(`(?s)^ALTER DEFAULT PRIVILEGES FOR ROLE ` + pgAnyName + ` .* (?:TO|FROM) ` + pgAnyName + `(?: WITH GRANT OPTION)?$`)
+	pgCopyIn   = regexp.MustCompile(`(?is)^COPY\b.*\bFROM\s+STDIN\b[^'"]*$`)
+	pgRestrict = regexp.MustCompile(`^\\(?:un)?restrict [A-Za-z0-9]+\s*$`)
+	pgDollar   = regexp.MustCompile(`^\$(?:[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$`)
+	pgServer   = regexp.MustCompile(`(?is)^(?:ALTER\s+SYSTEM\b|COPY\b.*\b(?:FROM|TO)\s+PROGRAM\b)`)
+	pgWholeDB  = regexp.MustCompile(`(?i)^(?:CREATE|DROP|ALTER)\s+DATABASE\b`)
+
+	myWholeDB = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
+	myServer  = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE))\b`)
+	mySQLMode = regexp.MustCompile(`(?i)^SET\s+(?:SESSION\s+)?(?:@@)?(?:SESSION\.)?sql_mode\b`)
+	// What a statement changes, when that is written with its database.
+	myTarget = regexp.MustCompile("(?i)^(?:INSERT|REPLACE|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|RENAME)\\s+" +
+		"(?:(?:DEFINER\\s*=\\s*(?:" + myAnyName + "\\s*@\\s*" + myAnyName + "|CURRENT_USER(?:\\(\\))?)|ALGORITHM\\s*=\\s*\\w+|SQL\\s+SECURITY\\s+\\w+|" +
+		"LOW_PRIORITY|HIGH_PRIORITY|DELAYED|QUICK|IGNORE|INTO|FROM|OR|REPLACE|IF|NOT|EXISTS|TEMPORARY|AGGREGATE|TABLE|VIEW|TRIGGER|PROCEDURE|FUNCTION|EVENT|SEQUENCE)\\s+)*" +
+		"(" + myAnyName + ")\\s*\\.\\s*" + myAnyName)
+)
+
+func isSpace(b byte) bool { return b == ' ' || b >= '\t' && b <= '\r' }
+func inWord(b byte) bool {
+	return b >= 0x80 || b == '_' || b == '$' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+func shortSQL(b []byte) string { return string(b[:min(len(b), 60)]) }
+
+func (s *sqlScan) keep(b byte) {
+	s.last = [2]byte{s.last[1], b}
+	if len(s.stmt) < sqlKeep && (len(s.stmt) > 0 || !isSpace(b)) {
+		s.stmt = append(s.stmt, b)
+	}
+}
+
+func (s *sqlScan) next(text string) bool {
+	b, _ := s.br.Peek(len(text))
+	return strings.EqualFold(string(b), text)
+}
+
+// line reads up to the end of the line; what does not fit is dropped.
+func (s *sqlScan) line() ([]byte, error) {
+	var out []byte
+	for {
+		b, err := s.br.ReadSlice('\n')
+		if len(out) == 0 {
+			out = append(out, b[:min(len(b), 4096)]...)
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			if err == io.EOF {
+				err = nil
+			}
+			return bytes.TrimRight(out, "\r\n"), err
+		}
+	}
+}
+
+func (s *sqlScan) run(ctx context.Context) error {
+	s.delim, s.roles, s.dbs = []byte(";"), map[string]bool{}, map[string]bool{}
+	for n := 0; ; n++ {
+		if n&0xffff == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c, err := s.br.ReadByte()
+		if err == io.EOF {
+			return s.end()
+		}
+		if err != nil {
+			return err
+		}
+		if isSpace(c) {
+			s.newline = s.newline || c == '\n'
+			s.keep(c)
+			continue
+		}
+		escaped := s.escaped && s.newline
+		s.escaped, s.newline = false, false
+		switch {
+		case c == '-' && s.next("-"):
+			err = s.dashes()
+			s.escaped, s.newline = escaped, true
+		case s.my && c == '#':
+			_, err = s.line()
+			s.keep(' ')
+		case c == '/' && s.next("*"):
+			err = s.comment()
+			s.escaped = escaped
+		case s.my && c == '*' && s.next("/"): // the end of /*!40101 … */
+			_, _ = s.br.Discard(1)
+		case s.my && len(s.stmt) == 0 && (c == 'd' || c == 'D') && s.next("elimiter "):
+			var l []byte
+			l, err = s.line()
+			if f := bytes.Fields(l); len(f) > 1 {
+				s.delim = bytes.Clone(f[1])
+			}
+		case c == s.delim[0] && s.next(string(s.delim[1:])):
+			_, _ = s.br.Discard(len(s.delim) - 1)
+			err = s.end()
+		case c == '\'' || c == '"' || s.my && c == '`':
+			esc := c != '`' && !s.noEscape
+			if !s.my {
+				esc = c == '\'' && (escaped || (s.last[1]|0x20) == 'e' && !inWord(s.last[0]))
+				s.escaped = esc
+			}
+			err = s.quoted(c, esc)
+		case !s.my && c == '$' && !inWord(s.last[1]):
+			b, _ := s.br.Peek(70)
+			if tag := pgDollar.Find(append([]byte{'$'}, b...)); tag != nil {
+				err = s.dollar(bytes.Clone(tag))
+			} else {
+				s.keep(c)
+			}
+		case !s.my && c == '\\':
+			_ = s.br.UnreadByte()
+			var l []byte
+			if l, err = s.line(); err == nil && (len(s.stmt) > 0 || !pgRestrict.Match(l)) {
+				err = errors.New("this file holds a command for the psql program (" + shortSQL(l) + "), not only SQL; make it again with pg_dump, without -C")
+			}
+		default:
+			s.keep(c)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (s *sqlScan) dashes() error {
+	b, _ := s.br.Peek(2)
+	if s.my && len(b) == 2 && !isSpace(b[1]) {
+		s.keep('-') // 5--3
+		return nil
+	}
+	l, err := s.line()
+	s.keep(' ')
+	s.complete = s.complete || bytes.HasPrefix(l, []byte("- Dump completed")) || bytes.HasPrefix(l, []byte("- PostgreSQL database dump complete"))
+	return err
+}
+
+func (s *sqlScan) comment() error {
+	_, _ = s.br.Discard(1)
+	if s.my && (s.next("!") || s.next("M!")) {
+		b, _ := s.br.Peek(2)
+		_, _ = s.br.Discard(bytes.IndexByte(b, '!') + 1)
+		version := 0
+		for {
+			b, _ := s.br.Peek(1)
+			if len(b) == 0 || b[0] < '0' || b[0] > '9' {
+				break
+			}
+			_, _ = s.br.Discard(1)
+			version = min(version*10+int(b[0]-'0'), 1e7)
+		}
+		if version < 999999 {
+			return nil // MySQL runs what is inside
+		}
+	}
+	for depth := 1; depth > 0; {
+		c, err := s.br.ReadByte()
+		if err != nil {
+			return sqlCut(err)
+		}
+		switch {
+		case c == '*' && s.next("/"):
+			_, _ = s.br.Discard(1)
+			depth--
+		case !s.my && c == '/' && s.next("*"):
+			_, _ = s.br.Discard(1)
+			depth++
+		}
+	}
+	s.keep(' ')
+	return nil
+}
+
+func (s *sqlScan) quoted(q byte, esc bool) error {
+	s.keep(q)
+	for {
+		c, err := s.br.ReadByte()
+		if err != nil {
+			return sqlCut(err)
+		}
+		s.keep(c)
+		if c == q {
+			return nil // a doubled quote just opens the next string
+		}
+		if c == '\\' && esc {
+			if c, err = s.br.ReadByte(); err != nil {
+				return sqlCut(err)
+			}
+			s.keep(c)
+		}
+	}
+}
+
+func (s *sqlScan) dollar(tag []byte) error {
+	_, _ = s.br.Discard(len(tag) - 1)
+	s.keep('$')
+	for {
+		if _, err := s.br.ReadSlice('$'); errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		} else if err != nil {
+			return sqlCut(err)
+		}
+		// $$ can start at the second of these.
+		_ = s.br.UnreadByte()
+		if s.next(string(tag)) {
+			if b, _ := s.br.Peek(len(tag)); bytes.Equal(b, tag) {
+				_, _ = s.br.Discard(len(tag))
+				s.keep('$')
+				return nil
+			}
+		}
+		_, _ = s.br.Discard(1)
+	}
+}
+
+func sqlCut(err error) error {
+	if err == io.EOF {
+		return errors.New("the file is cut off: it ends in the middle of a value")
+	}
+	return err
+}
+
+// end looks at one whole statement.
+func (s *sqlScan) end() error {
+	q := bytes.TrimSpace(s.stmt)
+	s.stmt, s.last = s.stmt[:0], [2]byte{}
+	whole, server := pgWholeDB, pgServer
+	if s.my {
+		whole, server = myWholeDB, myServer
+	}
+	switch {
+	case whole.Match(q):
+		return errors.New("this file names its own database (" + shortSQL(q) + "), so it could overwrite another one; make it again without --databases or -C")
+	case server.Match(q):
+		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
+	case s.my:
+		if mySQLMode.Match(q) {
+			s.noEscape = bytes.Contains(bytes.ToUpper(q), []byte("NO_BACKSLASH_ESCAPES"))
+		}
+		if hit := myTarget.FindSubmatch(q); hit != nil {
+			name := string(hit[1])
+			if name[0] == '`' || name[0] == '"' {
+				name = strings.ReplaceAll(name[1:len(name)-1], "``", "`")
+			}
+			s.dbs[name] = true
+		}
+	case pgCopyIn.Match(q):
+		return s.copyData()
+	default:
+		for _, re := range []*regexp.Regexp{pgForRole, pgRoleStmt} {
+			if hit := re.FindSubmatch(q); hit != nil {
+				for _, role := range hit[1:] {
+					s.roles[string(role)] = true
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// copyData skips the rows after COPY … FROM stdin.
+func (s *sqlScan) copyData() error {
+	if l, err := s.line(); err != nil || len(bytes.TrimSpace(l)) > 0 {
+		return errors.Join(err, errIf(err == nil, "this file has something after COPY … FROM stdin; on the same line"))
+	}
+	for start := true; ; {
+		b, err := s.br.ReadSlice('\n')
+		if start && string(bytes.TrimRight(b, "\r\n")) == `\.` {
+			return nil
+		}
+		start = !errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && start {
+			return sqlCut(err)
+		}
+	}
+}
+
+func sortedNames(set map[string]bool, not ...string) []string {
+	var out []string
+	for n := range set {
+		if !slices.Contains(not, n) {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func newSQLScan(r io.Reader, kind string) *sqlScan {
+	return &sqlScan{br: bufio.NewReaderSize(r, 256<<10), my: kind == shared.DBMySQL}
+}

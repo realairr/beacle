@@ -19,7 +19,7 @@ import (
 	"beacle/shared"
 )
 
-func checkText(t *testing.T, name, text string, zip bool) (*dbFile, error) {
+func checkText(t *testing.T, name, kind, text string, zip bool) (*dbFile, error) {
 	t.Helper()
 	b := []byte(text)
 	if zip {
@@ -34,14 +34,14 @@ func checkText(t *testing.T, name, text string, zip bool) (*dbFile, error) {
 		t.Fatal(err)
 	}
 	var n atomic.Int64
-	return checkDBFile(context.Background(), p, &n)
+	return checkDBFile(context.Background(), p, kind, &n)
 }
 
 const pgHead, pgTail = "--\n-- PostgreSQL database dump\n--\n", "-- PostgreSQL database dump complete\n"
 
 func TestCheckDBFile(t *testing.T) {
 	long := strings.Repeat("x", 600<<10)
-	f, err := checkText(t, "a.sql.gz", pgHead+
+	f, err := checkText(t, "a.sql.gz", "", pgHead+
 		"ALTER TABLE public.t OWNER TO shop_app;\nALTER SCHEMA s OWNER TO \"Old \"\"App\";\n"+
 		"GRANT SELECT ON TABLE public.t TO reporting;\nREVOKE USAGE ON SCHEMA public FROM PUBLIC;\n"+
 		"ALTER DEFAULT PRIVILEGES FOR ROLE maker IN SCHEMA public GRANT ALL ON TABLES TO taker;\n"+
@@ -53,21 +53,49 @@ func TestCheckDBFile(t *testing.T) {
 		t.Fatalf("roles %s, kind %s", got, f.kind)
 	}
 	for name, text := range map[string]string{
-		"cut":       pgHead + "CREATE TABLE a(b int);\n",
-		"connect":   pgHead + "\\connect other\n" + pgTail,
-		"after row": pgHead + long + "\n\\connect other\n" + pgTail,
-		"create db": "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
-		"versioned": "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
-		"use":       "INSERT INTO a VALUES (1);\nuse mysql;\n",
-		"custom":    "PGDMP\x01",
-		"cluster":   "--\n-- PostgreSQL database cluster dump\n--\n",
-		"empty":     "",
+		"cut":        pgHead + "CREATE TABLE a(b int);\n",
+		"connect":    pgHead + "\\connect other\n" + pgTail,
+		"after row":  pgHead + long + "\n\\connect other\n" + pgTail,
+		"create db":  "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
+		"versioned":  "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
+		"use":        "INSERT INTO a VALUES (1);\nuse mysql;\n",
+		"custom":     "PGDMP\x01",
+		"cluster":    "--\n-- PostgreSQL database cluster dump\n--\n",
+		"empty":      "",
+		"indented":   "INSERT INTO a VALUES (1);\n  USE mysql;\n",
+		"commented":  "/* x */ USE `mysql`;\n",
+		"same line":  "SELECT 1; DROP DATABASE shop;\n",
+		"account":    "GRANT ALL ON *.* TO a@b;\n",
+		"after body": "DELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 1; END ;;\nDELIMITER ;\nUSE x;\n",
+		"shell":      pgHead + "\\! id > /tmp/x\n" + pgTail,
+		"shell late": pgHead + "SELECT 1 \\! id\n;\n" + pgTail,
+		"shell E":    pgHead + "SELECT E'\\'' \\! id ';\n" + pgTail,
+		"shell E2":   pgHead + "SELECT E'a'\n'\\'' \\! id ';\n" + pgTail,
+		"shell cmt":  pgHead + "/* COPY t FROM stdin; */\n\\! id\n" + pgTail,
+		"program":    pgHead + "COPY t FROM PROGRAM 'id';\n" + pgTail,
+		"open text":  pgHead + "SELECT 'abc\n" + pgTail,
 	} {
-		if _, err := checkText(t, "x.sql", text, false); err == nil {
+		if _, err := checkText(t, "x.sql", shared.DBMySQL, text, false); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if f, err := checkText(t, "plain.sql", "CREATE TABLE a(b int);\n", false); err != nil || f.kind != "" {
+	// Text, comments and function bodies are not commands.
+	for kind, text := range map[string]string{
+		shared.DBPostgres: pgHead + "\\restrict abc123\nCOMMENT ON TABLE t IS 'Orders.\nUse the id.\n\\! x\nit''s \\';\n" +
+			"CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $_$\nDROP DATABASE x; \\c y $$ $1\n$_$;\n-- \\! no\n" +
+			"COPY public.tv (id, program) FROM stdin;\n1\tit's\n\\.\n\nALTER TABLE t OWNER TO shop;\n\\unrestrict abc123\n" + pgTail,
+		shared.DBMySQL: "/*M!999999\\- enable the sandbox mode */\n-- MariaDB dump\n/*!40101 SET NAMES utf8mb4 */;\nINSERT INTO `t` VALUES (1,'it\\'s\nuse x;\n','a''b',5--3);\n" +
+			"DELIMITER ;;\n/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 PROCEDURE `p`()\nBEGIN\n  -- don't\n  # it's\n  SELECT 1;\nuse this;\nEND */;;\nDELIMITER ;\n" +
+			"/*!50003 CREATE*/ /*!50017 DEFINER=`a.b`@`%`*/ /*!50003 TRIGGER `shop`.`t1` BEFORE INSERT ON `t` FOR EACH ROW SET @a = 1 */;\n-- Dump completed\n",
+	} {
+		f, err := checkText(t, "fine.sql", "", text, false)
+		if err != nil {
+			t.Errorf("%s: %v", kind, err)
+		} else if got := strings.Join(append(f.roles, f.dbs...), " "); got != "shop" || f.raw != int64(len(text)) {
+			t.Errorf("%s: names %q, size %d", kind, got, f.raw)
+		}
+	}
+	if f, err := checkText(t, "plain.sql", shared.DBPostgres, "CREATE TABLE a(b int);\n", false); err != nil || f.kind != "" {
 		t.Errorf("plain SQL: %v", err)
 	}
 }
@@ -187,5 +215,17 @@ func TestBackupFolderLinks(t *testing.T) {
 	_ = os.Symlink("/etc", filepath.Join(dir, "backups"))
 	if _, err := m.backupDir(filepath.Join(dir, "backups")); err == nil {
 		t.Fatal("a link to /etc was accepted")
+	}
+}
+
+func TestMyLockable(t *testing.T) {
+	users := [][]string{
+		{"'app'", "'%'", "1", "1"}, {"'root'", "'localhost'", "1", "0"}, {"'other'", "'%'", "0", "1"},
+		{"'writers'", "''", "1", "0"}, {"'team'", "''", "0", "0"}, {"'viarole'", "'%'", "0", "1"},
+	}
+	roles := [][]string{{"'team'", "''", "'viarole'", "'%'"}, {"'writers'", "''", "'team'", "''"}}
+	got := myLockable(users, roles)
+	if len(got) != 2 || got[0][0] != "'app'" || got[1][0] != "'viarole'" {
+		t.Fatal(got)
 	}
 }

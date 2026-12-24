@@ -49,6 +49,9 @@ func TestPortReach(t *testing.T) {
 	}{
 		{"loopback", off, 5432, "tcp", []string{"127.0.0.1", "::1"}, "server", "loopback", ""},
 		{"private address", off, 5432, "tcp", []string{"127.0.0.1", "10.0.0.5"}, "some", "address", "10.0.0.5"},
+		{"private address, closed", ufwPlain, 80, "tcp", []string{"10.0.0.5"}, "nobody", "rule", ""},
+		{"private address, open", ufwPlain, 443, "tcp", []string{"10.0.0.5"}, "some", "address", "10.0.0.5"},
+		{"Tailscale goes around the firewall", ufwPlain, 80, "tcp", []string{"100.64.0.5"}, "some", "address", "100.64.0.5"},
 		{"no firewall", off, 3000, "tcp", any, "internet", "no_firewall", ""},
 		{"state NEW is a plain allow", ipt, 22, "tcp", any, "internet", "rule", ""},
 		{"sources and interface", ipt, 9100, "tcp", any, "some", "rule", "10.0.0.0/24, wg0"},

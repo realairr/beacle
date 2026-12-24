@@ -103,6 +103,11 @@ func TestAdminWayIn(t *testing.T) {
 	root := person{account: account{name: "root", rights: "root"}, keys: key}
 	sudo := person{account: account{name: "ops", uid: 1000, rights: "sudo", password: true}}
 	with := func(p person, f func(*person)) person { f(&p); return p }
+	withGroups := func(lines string) sshdConfig {
+		c := parseSshdT("passwordauthentication yes\n" + lines)
+		c.groups = []string{"ops", "sudo"}
+		return c
+	}
 	for _, c := range []struct {
 		name string
 		cfg  sshdConfig
@@ -117,9 +122,12 @@ func TestAdminWayIn(t *testing.T) {
 		{"locked", passwords, []person{with(sudo, func(p *person) { p.locked = true })}, false},
 		{"temporary login", passwords, []person{with(sudo, func(p *person) { p.temporary = true })}, false},
 		{"not in AllowUsers", parseSshdT("passwordauthentication yes\nallowusers bob"), []person{sudo}, false},
+		{"not in AllowGroups", withGroups("allowgroups ssh-users"), []person{sudo}, false},
+		{"in AllowGroups", withGroups("allowgroups ssh-users ops"), []person{sudo}, true},
+		{"in DenyGroups", withGroups("denygroups op*"), []person{sudo}, false},
 		{"unknown sshd settings", sshdConfig{SSHSettings: shared.SSHSettings{RootLogin: "keys"}}, []person{sudo}, false},
 	} {
-		if got := adminWayIn(c.list, c.cfg); got != c.want {
+		if got := adminWayIn(c.list, func(string) sshdConfig { return c.cfg }); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}

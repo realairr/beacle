@@ -335,6 +335,19 @@ func portReach(p *shared.NetPort, st shared.FirewallStatus) {
 		return
 	}
 	if !everywhere {
+		// The firewall can still close it for everyone. Tailscale lets its own
+		// traffic in ahead of these rules, and IPv6 can have rules of its own.
+		q := *p
+		q.Addresses = []string{"0.0.0.0"}
+		portReach(&q, st)
+		if q.Reach == "nobody" && !slices.ContainsFunc(only, func(a string) bool {
+			ip, err := netip.ParseAddr(a)
+			return err != nil || !ip.Unmap().Is4() || tailnet4.Contains(ip.Unmap())
+		}) {
+			q.Addresses = p.Addresses
+			*p = q
+			return
+		}
 		p.Reach, p.Why, p.Detail = "some", "address", strings.Join(only, ", ")
 		return
 	}
@@ -427,14 +440,14 @@ func nftReach(p *shared.NetPort, chains []nftChain, v6 bool) {
 	}
 	order := []string{"internet", "some", "unknown", "nobody"}
 	best := *p
-	best.Reach, best.Why = "internet", "no_firewall"
+	portReach(&best, shared.FirewallStatus{}) // as if there were no chain
 	for _, c := range chains {
 		if c.family == other {
 			continue
 		}
 		q := *p
 		portReach(&q, shared.FirewallStatus{Backend: fwBackendNFT, Enabled: true, DefaultIncoming: c.policy, Rules: c.rules})
-		if q.Reach == "server" || q.Why == "address" {
+		if q.Reach == "server" {
 			*p = q
 			return
 		}
