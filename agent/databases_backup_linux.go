@@ -36,6 +36,7 @@ type dbJob struct {
 	shared.DBJob
 	bytes  atomic.Int64
 	cancel context.CancelFunc
+	note   dbMark
 }
 
 const (
@@ -88,6 +89,9 @@ func (m *dbManager) start(engine, kind, database string, work func(ctx context.C
 		err := work(ctx, j)
 		if ctx.Err() != nil && err != nil && !strings.Contains(err.Error(), "safety copy") && !strings.Contains(err.Error(), dbStillLocked) {
 			err = errors.New("cancelled")
+		}
+		if err == nil || !strings.Contains(err.Error(), dbStillLocked) {
+			_ = os.Remove(m.markFile(j.ID))
 		}
 		m.update(j, func() {
 			j.Running, j.Ended = false, time.Now().UTC()
@@ -954,6 +958,11 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	// The data goes into a new database first. Until the swap at the end
 	// nothing has happened to the one being replaced.
 	m.phase(j, "load")
+	if req.Replace {
+		if err := m.mark(j, func(k *dbMark) { k.Trial = target }); err != nil {
+			return err
+		}
+	}
 	if err := e.pgCreateLike(target, like); err != nil {
 		return err
 	}
@@ -989,52 +998,81 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 // pgFreeze takes a database away from apps, so the safety copy holds everything
 // they saved: it gets another name until the returned func gives the old one
 // back. A connection limit would not do, superusers ignore it, and in Docker
-// the app usually is one.
+// the app usually is one. An empty database that takes no connections holds
+// the old name, or an app could create a new one under it.
 func (m *dbManager) pgFreeze(j *dbJob, e *dbEngine, db string) (string, func() error, error) {
 	rows, err := e.sql("", "SELECT datallowconn FROM pg_database WHERE datname = "+sqlText(db)+";")
 	if err != nil || len(rows) != 1 || rows[0][0] != "t" {
 		return "", nil, errors.Join(err, errIf(err == nil, "the database is gone or takes no connections"))
 	}
 	aside := "beacle_old_" + dbRandom(4)
-	if err := m.mark(j, dbMark{Aside: aside}); err != nil {
+	if err := m.mark(j, func(k *dbMark) { k.Aside = aside }); err != nil {
 		return "", nil, err
 	}
-	thaw := m.thaw(j, "the database "+db+" is "+dbStillLocked+", under the name "+aside, func() error { return e.pgBack(db, aside) })
-	for try := 0; ; try++ {
-		_, err = e.sql("", "ALTER DATABASE "+pgIdent(db)+" ALLOW_CONNECTIONS false;\n"+pgTerminate+sqlText(db)+";\n"+
-			"ALTER DATABASE "+pgIdent(db)+" RENAME TO "+pgIdent(aside)+";\nALTER DATABASE "+pgIdent(aside)+" ALLOW_CONNECTIONS true;")
+	thaw := m.thaw("the database "+db+" is "+dbStillLocked+", under the name "+aside, func() error { return e.pgBack(db, aside) })
+	hold := pgHold(aside)
+	_, err = e.sql("", "CREATE DATABASE "+pgIdent(hold)+" TEMPLATE template0 ALLOW_CONNECTIONS false;\n"+
+		"COMMENT ON DATABASE "+pgIdent(hold)+" IS "+sqlText(hold)+";\nALTER DATABASE "+pgIdent(db)+" ALLOW_CONNECTIONS false;")
+	for try := 0; err == nil; try++ {
+		_, err = e.sql("", pgTerminate+sqlText(db)+";\nBEGIN;\nALTER DATABASE "+pgIdent(db)+" RENAME TO "+pgIdent(aside)+";\n"+
+			"ALTER DATABASE "+pgIdent(hold)+" RENAME TO "+pgIdent(db)+";\nCOMMIT;\nALTER DATABASE "+pgIdent(aside)+" ALLOW_CONNECTIONS true;")
 		if err == nil {
 			return aside, thaw, nil
 		}
-		if try == 2 || !strings.Contains(err.Error(), "being accessed") {
-			return "", nil, errors.Join(err, thaw())
+		if try < 2 && strings.Contains(err.Error(), "being accessed") {
+			err = nil
 		}
 	}
+	return "", nil, errors.Join(err, thaw())
 }
+
+// pgHold names the placeholder. The same text is its comment, which tells it
+// from a real database once it is renamed.
+func pgHold(aside string) string { return strings.Replace(aside, "_old_", "_hold_", 1) }
 
 // pgBack undoes pgFreeze from wherever it, or what came after it, stopped.
 func (e *dbEngine) pgBack(db, aside string) error {
-	rows, err := e.sql("", "SELECT datname FROM pg_database WHERE datname IN ("+sqlText(db)+", "+sqlText(aside)+");")
+	hold := pgHold(aside)
+	rows, err := e.sql("", "SELECT datname, coalesce(shobj_description(oid, 'pg_database'), '') = "+sqlText(hold)+" FROM pg_database;")
 	if err != nil {
 		return err
 	}
-	have := func(name string) bool {
-		return slices.ContainsFunc(rows, func(r []string) bool { return r[0] == name })
+	held, taken, waiting := "", false, false
+	for _, r := range rows {
+		switch {
+		case len(r) != 2:
+		case r[1] == "t" || r[0] == hold:
+			held = r[0]
+		case r[0] == db:
+			taken = true
+		case r[0] == aside:
+			waiting = true
+		}
 	}
 	q := ""
-	if !have(db) {
-		if !have(aside) {
-			return nil // deleted, as asked
+	if waiting && !taken {
+		q = "ALTER DATABASE " + pgIdent(aside) + " ALLOW_CONNECTIONS false;\n" + pgTerminate + sqlText(aside) + ";\nBEGIN;\n"
+		if held == db {
+			q += "ALTER DATABASE " + pgIdent(db) + " RENAME TO " + pgIdent(hold) + ";\n"
+			held = hold
 		}
-		q = "ALTER DATABASE " + pgIdent(aside) + " ALLOW_CONNECTIONS false;\n" + pgTerminate + sqlText(aside) + ";\n" +
-			"ALTER DATABASE " + pgIdent(aside) + " RENAME TO " + pgIdent(db) + ";\n"
+		q += "ALTER DATABASE " + pgIdent(aside) + " RENAME TO " + pgIdent(db) + ";\nCOMMIT;\n"
+		taken = true
 	}
-	_, err = e.sql("", q+"ALTER DATABASE "+pgIdent(db)+" ALLOW_CONNECTIONS true;")
+	if taken {
+		q += "ALTER DATABASE " + pgIdent(db) + " ALLOW_CONNECTIONS true;\n"
+	}
+	if held != "" {
+		q += "DROP DATABASE " + pgIdent(held) + ";\n"
+	}
+	if q != "" {
+		_, err = e.sql("", q)
+	}
 	return err
 }
 
 // pgSwap gives target the name, rights and settings of db, which waits under
-// the name aside.
+// the name aside, while the placeholder has the name itself.
 func (e *dbEngine) pgSwap(db, aside, target string) error {
 	limit, err := e.sql("", "SELECT datconnlimit FROM pg_database WHERE datname = "+sqlText(aside)+";")
 	if err != nil || len(limit) != 1 {
@@ -1062,6 +1100,7 @@ func (e *dbEngine) pgSwap(db, aside, target string) error {
 		"UPDATE pg_db_role_setting SET setdatabase = (SELECT oid FROM pg_database WHERE datname = "+sqlText(target)+")"+
 		" WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = "+sqlText(aside)+");\n"+
 		"ALTER DATABASE "+pgIdent(target)+" CONNECTION LIMIT "+limit[0][0]+";\n"+
+		"ALTER DATABASE "+pgIdent(db)+" RENAME TO "+pgIdent(pgHold(aside))+";\n"+
 		"ALTER DATABASE "+pgIdent(target)+" RENAME TO "+pgIdent(db)+";\nCOMMIT;")
 	return err
 }
@@ -1094,6 +1133,9 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if len(f.dbs) == 0 {
 		m.phase(j, "load")
 		trial := "beacle_restore_" + dbRandom(4)
+		if err := m.mark(j, func(k *dbMark) { k.Trial = trial }); err != nil {
+			return err
+		}
 		if _, err := e.sql("", "CREATE DATABASE "+myIdent(trial)+";"); err != nil {
 			return err
 		}
@@ -1104,7 +1146,7 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		}
 	}
 	m.phase(j, "copy")
-	thaw, err := m.myFreeze(ctx, j, e, req.Database)
+	thaw, since, err := m.myFreeze(ctx, j, e, req.Database)
 	if err != nil {
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
@@ -1113,7 +1155,7 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err != nil {
 		return fmt.Errorf("could not save the current state first, so nothing was replaced: %w", err)
 	}
-	if err := e.myAlone(req.Database); err != nil {
+	if err := e.myUntouched(req.Database, since); err != nil {
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
 	m.phase(j, "swap")
@@ -1195,12 +1237,30 @@ func myLockable(users, roles [][]string) [][]string {
 
 // myAlone makes sure nobody works in the database after everyone who can be
 // locked out is. What is left is an app signed in as root, like Beacle itself.
-// shortcut: watches for a second, so an app that connects as root for a moment now and then, or never picks a database, can be missed; a second admin account for Beacle would close that
 func (e *dbEngine) myAlone(db string) error {
 	look := "SELECT DISTINCT user FROM information_schema.processlist WHERE id <> connection_id() AND command <> 'Daemon' AND db = " + sqlText(db) + ";\nDO sleep(0.01);\n"
 	rows, err := e.sql("", strings.Repeat(look, 100))
 	if err == nil && len(rows) > 0 {
 		err = fmt.Errorf("an app is using %s as %s, an account Beacle cannot lock out, so what it saves now could be lost. Stop that app first, or give it its own user", db, rows[0][0])
+	}
+	return err
+}
+
+// myUntouched is the last look before data is dropped: whether something was
+// saved since the apps were locked out. It also sees an app that never picks a
+// database or connects as root only for a moment.
+// shortcut: memory tables and engines that keep no time of change are not seen, and a write in the last few milliseconds is not either; a second admin account for Beacle would close that
+func (e *dbEngine) myUntouched(db, since string) error {
+	if err := e.myAlone(db); err != nil {
+		return err
+	}
+	keep := ""
+	if e.Name == "MySQL" && !strings.HasPrefix(e.Version, "5.") {
+		keep = "SET SESSION information_schema_stats_expiry = 0;\n"
+	}
+	rows, err := e.sql("", keep+"SELECT table_name FROM information_schema.tables WHERE table_schema = "+sqlText(db)+" AND update_time >= "+sqlText(since)+" LIMIT 1;")
+	if err == nil && len(rows) > 0 {
+		err = fmt.Errorf("something saved to %s.%s in the meantime with an account Beacle cannot lock out, probably an app signed in as root. Stop that app first, or give it its own user", db, rows[0][0])
 	}
 	return err
 }
@@ -1217,11 +1277,12 @@ func myLock(accounts []string, how string) string {
 
 // myFreeze keeps apps out of a database until the returned func is called, so
 // nothing they save falls between the safety copy and the replacement. MySQL
-// has no such switch for one database, only for accounts.
-func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db string) (func() error, error) {
+// has no such switch for one database, only for accounts. The second value is
+// the database's time from which nothing more may be saved.
+func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db string) (func() error, string, error) {
 	rows, err := e.myAccounts(db)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var accounts, users []string
 	for _, r := range rows {
@@ -1229,10 +1290,10 @@ func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db stri
 			accounts, users = append(accounts, r[0]+"@"+r[1]), append(users, r[0])
 		}
 	}
-	if err := m.mark(j, dbMark{Accounts: accounts}); err != nil {
-		return nil, err
+	if err := m.mark(j, func(k *dbMark) { k.Accounts = accounts }); err != nil {
+		return nil, "", err
 	}
-	thaw := m.thaw(j, "these accounts are "+dbStillLocked+": "+strings.Join(accounts, ", "), func() error {
+	thaw := m.thaw("these accounts are "+dbStillLocked+": "+strings.Join(accounts, ", "), func() error {
 		if len(accounts) == 0 {
 			return nil
 		}
@@ -1245,12 +1306,17 @@ func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db stri
 		}
 	}
 	if err == nil {
+		// Takes over a second, so what came before the lock is older.
 		err = e.myAlone(db)
 	}
-	if err != nil {
-		return nil, errors.Join(err, thaw())
+	var now [][]string
+	if err == nil {
+		now, err = e.sql("", "SELECT now();")
 	}
-	return thaw, nil
+	if err != nil || len(now) != 1 {
+		return nil, "", errors.Join(err, thaw())
+	}
+	return thaw, now[0][0], nil
 }
 
 // myKick ends the connections these users have now. A lock only stops new ones.
@@ -1288,11 +1354,11 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 	return m.start(e.ID, "delete", db, func(ctx context.Context, j *dbJob) (err error) {
 		m.phase(j, "copy")
 		var thaw func() error
-		from := db
+		from, since := db, ""
 		if e.Kind == shared.DBPostgres {
 			from, thaw, err = m.pgFreeze(j, e, db)
 		} else {
-			thaw, err = m.myFreeze(ctx, j, e, db)
+			thaw, since, err = m.myFreeze(ctx, j, e, db)
 		}
 		if err != nil {
 			return fmt.Errorf("nothing was deleted: %w", err)
@@ -1305,7 +1371,7 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 		if e.Kind == shared.DBPostgres {
 			return e.pgDrop(from)
 		}
-		if err := e.myAlone(db); err != nil {
+		if err := e.myUntouched(db, since); err != nil {
 			return fmt.Errorf("nothing was deleted: %w", err)
 		}
 		_, err = e.sql("", "DROP DATABASE "+myIdent(db)+";")
@@ -1323,23 +1389,26 @@ type dbMark struct {
 	Aside string `json:"aside,omitempty"`
 	// Accounts locked for the time being, quoted for SQL.
 	Accounts []string `json:"accounts,omitempty"`
+	// Trial is a database made only to load a file into.
+	Trial string `json:"trial,omitempty"`
 }
 
 func (m *dbManager) markFile(id string) string {
 	return filepath.Join(m.cfg.StateDir(), "db-interrupted-"+id+".json")
 }
 
-func (m *dbManager) mark(j *dbJob, k dbMark) error {
+func (m *dbManager) mark(j *dbJob, set func(k *dbMark)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k.Job = j.DBJob
-	b, _ := json.Marshal(k)
+	set(&j.note)
+	j.note.Job = j.DBJob
+	b, _ := json.Marshal(j.note)
 	return os.WriteFile(m.markFile(j.ID), b, 0o600)
 }
 
-// thaw wraps what lets apps back in: it keeps trying for half a minute, and
-// leaves the mark for the next start when that is not enough.
-func (m *dbManager) thaw(j *dbJob, what string, undo func() error) func() error {
+// thaw wraps what lets apps back in: it keeps trying for half a minute. When
+// that is not enough, the mark stays for the next start.
+func (m *dbManager) thaw(what string, undo func() error) func() error {
 	return func() error {
 		var err error
 		for try := range 15 {
@@ -1347,7 +1416,6 @@ func (m *dbManager) thaw(j *dbJob, what string, undo func() error) func() error 
 				time.Sleep(2 * time.Second)
 			}
 			if err = undo(); err == nil {
-				_ = os.Remove(m.markFile(j.ID))
 				return nil
 			}
 		}
@@ -1384,6 +1452,13 @@ func (m *dbManager) undo(file string, k dbMark) {
 		e, err := m.engine(k.Job.Engine)
 		if err == nil && k.Aside != "" {
 			err = e.pgBack(k.Job.Database, k.Aside)
+		}
+		if err == nil && strings.HasPrefix(k.Trial, "beacle_restore_") {
+			if e.Kind == shared.DBPostgres {
+				err = e.pgDrop(k.Trial)
+			} else {
+				_, err = e.sql("", "DROP DATABASE IF EXISTS "+myIdent(k.Trial)+";")
+			}
 		}
 		if err == nil && len(k.Accounts) > 0 {
 			_, err = e.sql("", myLock(k.Accounts, "UNLOCK"))

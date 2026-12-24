@@ -88,6 +88,8 @@ type SSHKey struct {
 	Type        string     `json:"type"`
 	Fingerprint string     `json:"fingerprint"`
 	LastUsed    *time.Time `json:"last_used,omitempty"`
+	// Limited: options in front of the key can keep its owner out.
+	Limited bool `json:"-"`
 }
 
 type NewSystemUser struct {

@@ -43,16 +43,22 @@ const sqlKeep = 128 << 10
 
 const (
 	myAnyName = "(?:`(?:[^`]|``)+`|\"[^\"]+\"|'[^']*'|[\\w$]+)"
-	pgAnyName  = `("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*)`
+	pgAnyName = `("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*)`
 )
 
 var (
 	pgRoleStmt = regexp.MustCompile(`(?s)^(?:ALTER .* OWNER TO|GRANT .* TO|REVOKE .* FROM|SET SESSION AUTHORIZATION) ` + pgAnyName + `(?: WITH GRANT OPTION)?$`)
 	pgForRole  = regexp.MustCompile(`(?s)^ALTER DEFAULT PRIVILEGES FOR ROLE ` + pgAnyName + ` .* (?:TO|FROM) ` + pgAnyName + `(?: WITH GRANT OPTION)?$`)
-	pgCopyIn   = regexp.MustCompile(`(?is)^COPY\b.*\bFROM\s+STDIN\b[^'"]*$`)
+	// These two look at the statement without what is in quotes.
+	pgCopyIn   = regexp.MustCompile(`(?i)^COPY\s+[^()\s]+\s*(?:\([^()]*\)\s*)?FROM\s+STDIN\b`)
+	pgQuoted   = regexp.MustCompile(`"[^"]*"|'[^']*'`)
 	pgRestrict = regexp.MustCompile(`^\\(?:un)?restrict [A-Za-z0-9]+\s*$`)
 	pgDollar   = regexp.MustCompile(`^\$(?:[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$`)
 	pgServer   = regexp.MustCompile(`(?is)^(?:ALTER\s+SYSTEM\b|COPY\b.*\b(?:FROM|TO)\s+PROGRAM\b)`)
+	// Settings that change where a text ends, so psql would read the file
+	// differently than this does. pg_dump writes only the harmless ones.
+	pgReading  = regexp.MustCompile(`(?is)^(?:SET\s+NAMES\b|(?:SET|RESET|SELECT)\b.*(?:standard_conforming_strings|client_encoding))`)
+	pgHarmless = regexp.MustCompile(`(?i)^SET\s+(?:standard_conforming_strings\s*(?:=|TO)\s*'?on'?|client_encoding\s*(?:=|TO)\s*'?(?:UTF-?8|UNICODE|SQL_ASCII|LATIN-?\d+|ISO[-_]?8859[-_]\d+|WIN(?:866|874|125\d)|KOI8[-_]?[RU]?|EUC[-_]\w+)'?)$`)
 	pgWholeDB  = regexp.MustCompile(`(?i)^(?:CREATE|DROP|ALTER)\s+DATABASE\b`)
 
 	myWholeDB = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
@@ -272,14 +278,16 @@ func sqlCut(err error) error {
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
 	s.stmt, s.last = s.stmt[:0], [2]byte{}
-	whole, server := pgWholeDB, pgServer
+	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
 		whole, server = myWholeDB, myServer
+	} else if len(q) > 4 && bytes.EqualFold(q[:4], []byte("COPY")) {
+		bare = pgQuoted.ReplaceAll(q, []byte(`q`))
 	}
 	switch {
 	case whole.Match(q):
 		return errors.New("this file names its own database (" + shortSQL(q) + "), so it could overwrite another one; make it again without --databases or -C")
-	case server.Match(q):
+	case server.Match(bare):
 		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	case s.my:
 		if mySQLMode.Match(q) {
@@ -292,7 +300,9 @@ func (s *sqlScan) end() error {
 			}
 			s.dbs[name] = true
 		}
-	case pgCopyIn.Match(q):
+	case pgReading.Match(q) && !pgHarmless.Match(q):
+		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
+	case pgCopyIn.Match(bare):
 		return s.copyData()
 	default:
 		for _, re := range []*regexp.Regexp{pgForRole, pgRoleStmt} {

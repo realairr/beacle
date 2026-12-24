@@ -125,6 +125,10 @@ func TestAdminWayIn(t *testing.T) {
 		{"not in AllowGroups", withGroups("allowgroups ssh-users"), []person{sudo}, false},
 		{"in AllowGroups", withGroups("allowgroups ssh-users ops"), []person{sudo}, true},
 		{"in DenyGroups", withGroups("denygroups op*"), []person{sudo}, false},
+		{"AllowUsers from one address", parseSshdT("passwordauthentication yes\nallowusers ops@192.0.2.*"), []person{sudo}, false},
+		{"key and password together", parseSshdT("pubkeyauthentication yes\npasswordauthentication yes\nauthenticationmethods publickey,password"), []person{sudo, root}, false},
+		{"forced command", parseSshdT("passwordauthentication yes\nforcecommand /bin/false"), []person{sudo}, false},
+		{"limited key", keysOnly, []person{with(root, func(p *person) { p.keys = []shared.SSHKey{{Limited: true}} })}, false},
 		{"unknown sshd settings", sshdConfig{SSHSettings: shared.SSHSettings{RootLogin: "keys"}}, []person{sudo}, false},
 	} {
 		if got := adminWayIn(c.list, func(string) sshdConfig { return c.cfg }); got != c.want {
@@ -142,6 +146,9 @@ func TestNewKey(t *testing.T) {
 		if _, _, err := parseNewKey(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+	if l := parseKeys(`from="10.0.0.1" `+k+"\nno-pty "+k, "bob"); len(l) != 2 || !l[0].Limited || l[1].Limited {
+		t.Errorf("key options: %+v", l)
 	}
 	got := parseKeys("# note\n"+k+"\nbroken line\n", "bob")
 	if len(got) != 1 || got[0].line != 1 || got[0].Name != "me@laptop" || got[0].Type != "ed25519" {

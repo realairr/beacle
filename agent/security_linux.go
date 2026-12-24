@@ -385,6 +385,8 @@ type sshdConfig struct {
 	allowGroups []string
 	denyGroups  []string
 	groups      []string // of the account this was asked for
+	methods     []string // AuthenticationMethods; each entry is enough
+	forced      bool     // ForceCommand: no shell
 }
 
 func sshSettings() sshdConfig {
@@ -445,6 +447,12 @@ func parseSshdT(out string) sshdConfig {
 			c.allowUsers = append(c.allowUsers, f[1:]...)
 		case "denyusers":
 			c.denyUsers = append(c.denyUsers, f[1:]...)
+		case "authenticationmethods":
+			if f[1] != "any" {
+				c.methods = f[1:]
+			}
+		case "forcecommand":
+			c.forced = f[1] != "none"
 		case "allowgroups":
 			c.allowGroups = append(c.allowGroups, f[1:]...)
 		case "denygroups":
@@ -456,15 +464,20 @@ func parseSshdT(out string) sshdConfig {
 
 // lets reports whether the Allow and Deny lists leave this account in.
 func (c sshdConfig) lets(name string) bool {
-	match := func(list []string, names ...string) bool {
+	// user@host counts only when it keeps someone out: whether an
+	// administrator can come from that host is not known.
+	match := func(list []string, anyHost bool, names ...string) bool {
 		return slices.ContainsFunc(list, func(p string) bool {
-			p, _, _ = strings.Cut(p, "@")
+			p, host, _ := strings.Cut(p, "@")
+			if !anyHost && host != "" && host != "*" {
+				return false
+			}
 			return slices.ContainsFunc(names, func(n string) bool { ok, _ := path.Match(p, n); return ok })
 		})
 	}
-	return !match(c.denyUsers, name) && !match(c.denyGroups, c.groups...) &&
-		(len(c.allowUsers) == 0 || match(c.allowUsers, name)) &&
-		(len(c.allowGroups) == 0 || match(c.allowGroups, c.groups...))
+	return !c.forced && !match(c.denyUsers, true, name) && !match(c.denyGroups, true, c.groups...) &&
+		(len(c.allowUsers) == 0 || match(c.allowUsers, false, name)) &&
+		(len(c.allowGroups) == 0 || match(c.allowGroups, false, c.groups...))
 }
 
 // --- accounts and keys -----------------------------------------------------------
@@ -641,12 +654,16 @@ func parseKeys(content, user string) []keyLine {
 		if l == "" || l[0] == '#' {
 			continue
 		}
-		pub, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(l))
+		pub, comment, options, _, err := ssh.ParseAuthorizedKey([]byte(l))
 		if err != nil {
 			continue
 		}
 		out = append(out, keyLine{line: i, SSHKey: shared.SSHKey{
-			User: user, Name: comment, Type: keyType(pub), Fingerprint: ssh.FingerprintSHA256(pub)}})
+			User: user, Name: comment, Type: keyType(pub), Fingerprint: ssh.FingerprintSHA256(pub),
+			Limited: slices.ContainsFunc(options, func(o string) bool {
+				o, _, _ = strings.Cut(strings.ToLower(o), "=")
+				return slices.Contains([]string{"from", "command", "expiry-time", "cert-authority"}, o)
+			})}})
 	}
 	return out
 }
@@ -712,10 +729,13 @@ func adminWayIn(list []person, of func(name string) sshdConfig) bool {
 		if p.uid == 0 && c.RootLogin == "no" {
 			return false
 		}
-		if len(p.keys) > 0 && !c.keysOff {
+		alone := func(methods ...string) bool {
+			return len(c.methods) == 0 || slices.ContainsFunc(methods, func(m string) bool { return slices.Contains(c.methods, m) })
+		}
+		if !c.keysOff && alone("publickey") && slices.ContainsFunc(p.keys, func(k shared.SSHKey) bool { return !k.Limited }) {
 			return true
 		}
-		return p.password && c.Password && (p.uid != 0 || c.RootLogin == "yes")
+		return p.password && c.Password && alone("password", "keyboard-interactive") && (p.uid != 0 || c.RootLogin == "yes")
 	})
 }
 

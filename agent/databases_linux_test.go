@@ -53,27 +53,32 @@ func TestCheckDBFile(t *testing.T) {
 		t.Fatalf("roles %s, kind %s", got, f.kind)
 	}
 	for name, text := range map[string]string{
-		"cut":        pgHead + "CREATE TABLE a(b int);\n",
-		"connect":    pgHead + "\\connect other\n" + pgTail,
-		"after row":  pgHead + long + "\n\\connect other\n" + pgTail,
-		"create db":  "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
-		"versioned":  "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
-		"use":        "INSERT INTO a VALUES (1);\nuse mysql;\n",
-		"custom":     "PGDMP\x01",
-		"cluster":    "--\n-- PostgreSQL database cluster dump\n--\n",
-		"empty":      "",
-		"indented":   "INSERT INTO a VALUES (1);\n  USE mysql;\n",
-		"commented":  "/* x */ USE `mysql`;\n",
-		"same line":  "SELECT 1; DROP DATABASE shop;\n",
-		"account":    "GRANT ALL ON *.* TO a@b;\n",
-		"after body": "DELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 1; END ;;\nDELIMITER ;\nUSE x;\n",
-		"shell":      pgHead + "\\! id > /tmp/x\n" + pgTail,
-		"shell late": pgHead + "SELECT 1 \\! id\n;\n" + pgTail,
-		"shell E":    pgHead + "SELECT E'\\'' \\! id ';\n" + pgTail,
-		"shell E2":   pgHead + "SELECT E'a'\n'\\'' \\! id ';\n" + pgTail,
-		"shell cmt":  pgHead + "/* COPY t FROM stdin; */\n\\! id\n" + pgTail,
-		"program":    pgHead + "COPY t FROM PROGRAM 'id';\n" + pgTail,
-		"open text":  pgHead + "SELECT 'abc\n" + pgTail,
+		"cut":         pgHead + "CREATE TABLE a(b int);\n",
+		"connect":     pgHead + "\\connect other\n" + pgTail,
+		"after row":   pgHead + long + "\n\\connect other\n" + pgTail,
+		"create db":   "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
+		"versioned":   "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
+		"use":         "INSERT INTO a VALUES (1);\nuse mysql;\n",
+		"custom":      "PGDMP\x01",
+		"cluster":     "--\n-- PostgreSQL database cluster dump\n--\n",
+		"empty":       "",
+		"indented":    "INSERT INTO a VALUES (1);\n  USE mysql;\n",
+		"commented":   "/* x */ USE `mysql`;\n",
+		"same line":   "SELECT 1; DROP DATABASE shop;\n",
+		"account":     "GRANT ALL ON *.* TO a@b;\n",
+		"after body":  "DELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 1; END ;;\nDELIMITER ;\nUSE x;\n",
+		"shell":       pgHead + "\\! id > /tmp/x\n" + pgTail,
+		"shell late":  pgHead + "SELECT 1 \\! id\n;\n" + pgTail,
+		"shell E":     pgHead + "SELECT E'\\'' \\! id ';\n" + pgTail,
+		"shell E2":    pgHead + "SELECT E'a'\n'\\'' \\! id ';\n" + pgTail,
+		"shell cmt":   pgHead + "/* COPY t FROM stdin; */\n\\! id\n" + pgTail,
+		"program":     pgHead + "COPY t FROM PROGRAM 'id';\n" + pgTail,
+		"strings off": pgHead + "SET standard_conforming_strings=off;\nSELECT '\\'' \\! id ';\n" + pgTail,
+		"encoding":    pgHead + "SET client_encoding = 'GBK';\n" + pgTail,
+		"names":       pgHead + "SET NAMES 'SJIS';\n" + pgTail,
+		"set_config":  pgHead + "SELECT set_config('standard_conforming_strings', 'off', false);\n" + pgTail,
+		"copy out":    pgHead + "COPY (SELECT i FROM stdin) TO STDOUT;\n\\! id\n\\.\n" + pgTail,
+		"open text":   pgHead + "SELECT 'abc\n" + pgTail,
 	} {
 		if _, err := checkText(t, "x.sql", shared.DBMySQL, text, false); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -83,7 +88,8 @@ func TestCheckDBFile(t *testing.T) {
 	for kind, text := range map[string]string{
 		shared.DBPostgres: pgHead + "\\restrict abc123\nCOMMENT ON TABLE t IS 'Orders.\nUse the id.\n\\! x\nit''s \\';\n" +
 			"CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $_$\nDROP DATABASE x; \\c y $$ $1\n$_$;\n-- \\! no\n" +
-			"COPY public.tv (id, program) FROM stdin;\n1\tit's\n\\.\n\nALTER TABLE t OWNER TO shop;\n\\unrestrict abc123\n" + pgTail,
+			"SET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\nSELECT pg_catalog.set_config('search_path', '', false);\n" +
+			"COPY public.\"from program\" (id, \"a (from stdin)\") FROM stdin;\n1\tit's\n\\.\n\nALTER TABLE t OWNER TO shop;\nALTER TABLE ONLY public.names ADD CONSTRAINT x UNIQUE (id);\n\\unrestrict abc123\n" + pgTail,
 		shared.DBMySQL: "/*M!999999\\- enable the sandbox mode */\n-- MariaDB dump\n/*!40101 SET NAMES utf8mb4 */;\nINSERT INTO `t` VALUES (1,'it\\'s\nuse x;\n','a''b',5--3);\n" +
 			"DELIMITER ;;\n/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 PROCEDURE `p`()\nBEGIN\n  -- don't\n  # it's\n  SELECT 1;\nuse this;\nEND */;;\nDELIMITER ;\n" +
 			"/*!50003 CREATE*/ /*!50017 DEFINER=`a.b`@`%`*/ /*!50003 TRIGGER `shop`.`t1` BEFORE INSERT ON `t` FOR EACH ROW SET @a = 1 */;\n-- Dump completed\n",
