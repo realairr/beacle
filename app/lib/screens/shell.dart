@@ -25,13 +25,16 @@ import '../widgets/plugin_blocks.dart';
 import '../widgets/plugins_settings.dart';
 import '../window_control.dart';
 import 'alerts_screen.dart';
+import 'databases_screen.dart';
 import 'docker_screen.dart';
 import 'files_screen.dart';
 import 'terminal_screen.dart';
 import 'map/map_screen.dart';
+import 'network_screen.dart';
 import 'overview_screen.dart';
 import 'proxy_screen.dart';
 import 'servers_screen.dart';
+import 'security_screen.dart';
 import 'services_screen.dart';
 import 'settings_screen.dart';
 
@@ -80,7 +83,10 @@ class AppShellState extends State<AppShell> {
     (Icons.public_outlined, 'navMap'),
     (Icons.dns_outlined, 'navServers'),
     (Icons.view_in_ar_outlined, 'navDocker'),
+    (Icons.storage_outlined, 'navDatabases'),
     (Icons.miscellaneous_services_outlined, 'navServices'),
+    (Icons.hub_outlined, 'navNetwork'),
+    (Icons.shield_outlined, 'navSecurity'),
     (Icons.alt_route_outlined, 'navProxy'),
     (Icons.notifications_outlined, 'navAlerts'),
     (Icons.tune_outlined, 'navSettings'),
@@ -136,7 +142,10 @@ class AppShellState extends State<AppShell> {
       const MapScreen(),
       ServersScreen(key: _serversKey),
       DockerScreen(key: _dockerKey),
+      const SizedBox.shrink(), // Databases, see _content
       ServicesScreen(key: _servicesKey),
+      const SizedBox.shrink(), // Network
+      const SizedBox.shrink(), // Security
       ProxyScreen(key: _proxyKey),
       const AlertsScreen(),
       const SettingsScreen(),
@@ -254,10 +263,13 @@ class AppShellState extends State<AppShell> {
   // send a shortcut to the wrong screen.
   static const _tabServers = 2;
   static const _tabDocker = 3;
-  static const _tabServices = 4;
-  static const _tabProxy = 5;
-  static const _tabAlerts = 6;
-  static const _tabSettings = 7;
+  static const _tabDatabases = 4;
+  static const _tabServices = 5;
+  static const _tabNetwork = 6;
+  static const _tabSecurity = 7;
+  static const _tabProxy = 8;
+  static const _tabAlerts = 9;
+  static const _tabSettings = 10;
 
   void goToServer(String vpsId) {
     // Plugins raise alerts for "local", this computer, which has no page.
@@ -413,7 +425,16 @@ class AppShellState extends State<AppShell> {
     final stack = IndexedStack(
       index: index,
       children: [
-        ..._mainScreens,
+        // These ask every server when opened, so they exist only while open.
+        for (final (i, s) in _mainScreens.indexed)
+          i != index
+              ? s
+              : switch (i) {
+                  _tabDatabases => const DatabasesScreen(),
+                  _tabNetwork => const NetworkScreen(),
+                  _tabSecurity => const SecurityScreen(),
+                  _ => s,
+                },
         // Tools shown in the main area; a placeholder keeps the indices when
         // a tool lives in the split panel or its own window instead.
         for (var t = 0; t < toolItems.length; t++)

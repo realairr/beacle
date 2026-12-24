@@ -261,11 +261,18 @@ class _OverviewScreenState extends State<OverviewScreen> {
                                           size: 14, color: a.ok ? BeacleColors.ok : BeacleColors.err),
                                       const SizedBox(width: 10),
                                       Expanded(
-                                        child: Text(
-                                          a.vpsName.isEmpty ? a.action : '${a.vpsName} — ${a.action}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 12),
+                                        child: Tooltip(
+                                          message: a.actor.isEmpty ? '' : a.detail,
+                                          child: Text(
+                                            [
+                                              if (a.vpsName.isNotEmpty) a.vpsName,
+                                              if (a.actor.isNotEmpty) '${a.actor} (MCP)',
+                                              a.action,
+                                            ].join(' — '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 12),
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(width: 8),

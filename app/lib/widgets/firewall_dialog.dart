@@ -7,6 +7,35 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import 'common.dart';
 
+/// Oracle, Google and Amazon keep ports closed in their own console, where a
+/// rule on the server changes nothing. Shows nothing on other servers.
+class CloudNote extends StatelessWidget {
+  final String cloud;
+  const CloudNote(this.cloud, {super.key});
+
+  static const _clouds = {
+    'oracle': ('Oracle Cloud', 'Security List / Network Security Group'),
+    'google': ('Google Cloud', 'VPC network > Firewall'),
+    'aws': ('AWS', 'EC2 > Security Groups, Lightsail > Networking'),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _clouds[cloud];
+    if (c == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(Icons.cloud_outlined, size: 16, color: BeacleColors.warn),
+        const SizedBox(width: 8),
+        Expanded(
+            child: Text(context.l.f('ntCloud', {'cloud': c.$1, 'where': c.$2}),
+                style: TextStyle(fontSize: 12, color: BeacleColors.warn))),
+      ]),
+    );
+  }
+}
+
 /// New firewall rule: form first, then the native commands as a dry-run with
 /// an explicit confirm. The agent re-validates and re-guards at apply time.
 Future<bool> showFirewallRuleDialog(
@@ -14,10 +43,15 @@ Future<bool> showFirewallRuleDialog(
   required String vpsId,
   required String vpsName,
   String action = 'allow',
+  String proto = 'tcp',
+  String port = '',
+  String source = '',
+  String cloud = '',
 }) async =>
     await showDialog<bool>(
       context: context,
-      builder: (_) => _FirewallRuleDialog(vpsId: vpsId, vpsName: vpsName, action: action),
+      builder: (_) => _FirewallRuleDialog(
+          vpsId: vpsId, vpsName: vpsName, action: action, proto: proto, port: port, source: source, cloud: cloud),
     ) ??
     false;
 
@@ -37,8 +71,15 @@ Future<bool> showFirewallDeleteDialog(
     false;
 
 class _FirewallRuleDialog extends StatefulWidget {
-  final String vpsId, vpsName, action;
-  const _FirewallRuleDialog({required this.vpsId, required this.vpsName, required this.action});
+  final String vpsId, vpsName, action, proto, port, source, cloud;
+  const _FirewallRuleDialog(
+      {required this.vpsId,
+      required this.vpsName,
+      required this.action,
+      required this.proto,
+      required this.port,
+      required this.source,
+      required this.cloud});
 
   @override
   State<_FirewallRuleDialog> createState() => _FirewallRuleDialogState();
@@ -46,9 +87,9 @@ class _FirewallRuleDialog extends StatefulWidget {
 
 class _FirewallRuleDialogState extends State<_FirewallRuleDialog> {
   late String _action;
-  String _proto = 'tcp';
-  final _port = TextEditingController();
-  final _source = TextEditingController();
+  late String _proto = widget.proto;
+  late final _port = TextEditingController(text: widget.port);
+  late final _source = TextEditingController(text: widget.source);
   final _comment = TextEditingController();
   int _step = 0; // 0 form, 1 confirm
   FirewallDryRun? _dry;
@@ -130,7 +171,10 @@ class _FirewallRuleDialogState extends State<_FirewallRuleDialog> {
       title: Text('${context.l.t(_action == 'allow' ? 'fwAllowTitle' : 'fwDenyTitle')} · ${widget.vpsName}'),
       content: SizedBox(
         width: 520,
-        child: _step == 0 ? _form() : _confirm(),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _step == 0 ? _form() : _confirm(),
+          if (_action == 'allow') CloudNote(widget.cloud),
+        ]),
       ),
       actions: _step == 0
           ? [

@@ -618,6 +618,9 @@ class FirewallRule {
 
 class FirewallStatus {
   final String backend, backendDetail, defaultIncoming, note;
+
+  /// oracle, google or aws: a cloud with a firewall of its own in front.
+  final String cloud;
   final bool enabled, editable;
   final List<FirewallRule> rules;
   final List<int> protectedPorts;
@@ -627,6 +630,7 @@ class FirewallStatus {
         backendDetail = _s(j['backend_detail']),
         defaultIncoming = _s(j['default_incoming']),
         note = _s(j['note']),
+        cloud = _s(j['cloud']),
         enabled = _b(j['enabled']),
         editable = _b(j['editable']),
         rules = _list(j['rules'], FirewallRule.fromJson),

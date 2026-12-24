@@ -9,7 +9,6 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/cron_dialog.dart';
-import '../widgets/firewall_dialog.dart';
 import '../widgets/screen_launcher.dart';
 import '../widgets/service_wizard.dart';
 
@@ -115,12 +114,6 @@ class ServicesScreenState extends State<ServicesScreen> {
   CronState? cron;
   String? _cronHostId;
   bool loadingCron = false;
-
-  /// Firewall tab state. Same shape as cron: load on open, reload after
-  /// every mutation.
-  FirewallStatus? fw;
-  String? _fwHostId;
-  bool loadingFw = false;
 
   /// Tabs that need the process list: the processes tab and the merged view.
   bool get _needsProcesses => tab == 0 || tab == 2;
@@ -444,54 +437,6 @@ class ServicesScreenState extends State<ServicesScreen> {
     await _loadCron();
   }
 
-  Future<void> _loadFw() async {
-    final state = context.read<AppState>();
-    final id = selectedId;
-    if (id == null) return;
-    final vps = state.vpsList.where((v) => v.id == id).firstOrNull;
-    if (vps == null || !vps.online || state.isReportStale(vps)) {
-      if (mounted) {
-        setState(() {
-          fw = null;
-          _fwHostId = id;
-          loadingFw = false;
-        });
-      }
-      return;
-    }
-    if (mounted) setState(() => loadingFw = true);
-    try {
-      final f = await state.api.firewallStatus(id);
-      if (!mounted || selectedId != id) return;
-      setState(() {
-        fw = f;
-        _fwHostId = id;
-        loadingFw = false;
-      });
-    } catch (_) {
-      if (mounted && selectedId == id) {
-        setState(() {
-          fw = null;
-          _fwHostId = id;
-          loadingFw = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _fwRule(AppState state, Vps vps, String action) async {
-    final applied =
-        await showFirewallRuleDialog(context, vpsId: vps.id, vpsName: vps.name, action: action);
-    if (applied) await _loadFw();
-  }
-
-  Future<void> _fwDelete(AppState state, Vps vps, FirewallRule r) async {
-    final applied =
-        await showFirewallDeleteDialog(context,
-            vpsId: vps.id, vpsName: vps.name, rule: r, backend: fw?.backend ?? '');
-    if (applied) await _loadFw();
-  }
-
   Future<void> _loadProcesses({bool silent = false}) async {
     final state = context.read<AppState>();
     final id = selectedId;
@@ -527,7 +472,6 @@ class ServicesScreenState extends State<ServicesScreen> {
   bool get _loadingTab => switch (tab) {
         5 => loadingLogs,
         6 => loadingCron,
-        7 => loadingFw,
         _ => loadingProcs,
       };
 
@@ -537,7 +481,6 @@ class ServicesScreenState extends State<ServicesScreen> {
     if (t == 4) _loadNohup();
     if (t == 5) _loadLogFiles();
     if (t == 6 && _cronHostId != selectedId) _loadCron();
-    if (t == 7 && _fwHostId != selectedId) _loadFw();
   }
 
   @override
@@ -591,7 +534,6 @@ class ServicesScreenState extends State<ServicesScreen> {
                             setState(() => selectedId = v);
                             if (tab == 5) _loadLogFiles();
                             if (tab == 6) _loadCron();
-                            if (tab == 7) _loadFw();
                           },
                         ),
                       ),
@@ -609,7 +551,6 @@ class ServicesScreenState extends State<ServicesScreen> {
                       4 => context.l.t('svcFilterJobs'),
                       5 => context.l.t('logsGrepHint'),
                       6 => context.l.t('cronFilterHint'),
-                      7 => context.l.t('fwFilterHint'),
                       _ => context.l.t('svcFilterServices'),
                     },
                     prefixIcon: const Icon(Icons.search, size: 16),
@@ -620,7 +561,7 @@ class ServicesScreenState extends State<ServicesScreen> {
                   },
                 ),
               ),
-              if (_needsProcesses || tab == 5 || tab == 6 || tab == 7) ...[
+              if (_needsProcesses || tab == 5 || tab == 6) ...[
                 const SizedBox(width: 12),
                 // The spinner sits over the button rather than in its place,
                 // so the row keeps its width while a list loads.
@@ -633,7 +574,6 @@ class ServicesScreenState extends State<ServicesScreen> {
                     child: SmallButton(context.l.t('refresh'), icon: Icons.refresh, onPressed: switch (tab) {
                       5 => _loadLogs,
                       6 => _loadCron,
-                      7 => _loadFw,
                       _ => _loadProcesses,
                     }),
                   ),
@@ -657,7 +597,6 @@ class ServicesScreenState extends State<ServicesScreen> {
                 (4, 'nohup', _fleetNohupCount),
                 (5, 'logs', logFiles.length),
                 (6, 'cron', (cron?.entries.length ?? 0) + (cron?.timers.length ?? 0)),
-                (7, 'firewall', fw?.rules.length ?? 0),
               ]) ...[
                 if (i > 0) const SizedBox(width: 6),
                 TabChip(label: context.l.t('svcTab_$label'), count: count, selected: tab == i, onTap: () => _selectTab(i)),
@@ -674,8 +613,7 @@ class ServicesScreenState extends State<ServicesScreen> {
             3 => _fleetScreenList(state, withAgent),
             4 => _fleetNohupList(state, withAgent),
             5 => _systemLogsList(state, vps),
-            6 => _cronList(state, vps),
-            _ => _fwList(state, vps),
+            _ => _cronList(state, vps),
           },
         ),
       ],
@@ -1404,185 +1342,6 @@ class ServicesScreenState extends State<ServicesScreen> {
           ],
         ]),
       ),
-    );
-  }
-
-  /// Firewall for one host: backend state, editable rules with the SSH
-  /// guard, and the listener list so allows match open ports.
-  Widget _fwList(AppState state, Vps vps) {
-    final live = vps.online && !state.isReportStale(vps);
-    final f = fw;
-    if (f == null && loadingFw) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-    }
-    if (f == null) {
-      return Center(
-        child: Text(!live ? context.l.t('svcStale') : context.l.t('fwLoadFailed'),
-            style: TextStyle(color: BeacleColors.textDim)),
-      );
-    }
-    bool matches(FirewallRule r) {
-      if (filter.isEmpty) return true;
-      return '${r.raw} ${r.summary} ${r.comment}'.toLowerCase().contains(filter);
-    }
-
-    bool portMatches(PortInfo p) {
-      if (filter.isEmpty) return true;
-      return '${p.port} ${p.protocol} ${p.processName}'.toLowerCase().contains(filter);
-    }
-
-    final rules = f.rules.where(matches).toList();
-    final open = f.openPorts.where(portMatches).toList();
-    final canEdit = live && f.editable;
-
-    Widget chip(String text, Color color) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(text, style: TextStyle(fontSize: 11, color: color)),
-        );
-
-    return SmoothListView(
-      padding: const EdgeInsets.fromLTRB(22, 12, 22, 20),
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            chip(f.backend, BeacleColors.text),
-            if (f.backendDetail.isNotEmpty)
-              Text(f.backendDetail,
-                  style: TextStyle(fontSize: 11, color: BeacleColors.textDim)),
-            chip(
-                f.enabled ? context.l.t('fwEnabled') : context.l.t('fwDisabled'),
-                f.enabled ? BeacleColors.ok : BeacleColors.warn),
-            if (f.defaultIncoming.isNotEmpty)
-              chip('${context.l.t('fwDefaultIn')}: ${f.defaultIncoming}',
-                  f.defaultIncoming == 'deny' ? BeacleColors.ok : BeacleColors.warn),
-            if (f.protectedPorts.isNotEmpty)
-              chip('${context.l.t('fwGuarded')}: ${f.protectedPorts.join(', ')}',
-                  BeacleColors.accent),
-          ],
-        ),
-        if (f.note.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(f.note,
-                style: TextStyle(fontSize: 12, color: BeacleColors.warn)),
-          ),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(
-            child: Text(context.l.t('fwRules'),
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-          ),
-          SmallButton(context.l.t('fwAllow'),
-              icon: Icons.add, onPressed: canEdit ? () => _fwRule(state, vps, 'allow') : null),
-          const SizedBox(width: 8),
-          SmallButton(context.l.t('fwBlockIp'),
-              icon: Icons.block_outlined,
-              color: BeacleColors.err,
-              onPressed: canEdit ? () => _fwRule(state, vps, 'deny') : null),
-        ]),
-        const SizedBox(height: 8),
-        if (rules.isEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(context.l.t('fwEmpty'),
-                style: TextStyle(fontSize: 12, color: BeacleColors.textDim)),
-          ),
-        for (final r in rules)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: BeacleColors.card,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: BeacleColors.border),
-              ),
-              child: Row(children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: r.action == 'allow'
-                        ? BeacleColors.ok
-                        : r.action == 'deny'
-                            ? BeacleColors.err
-                            : BeacleColors.textDim,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(children: [
-                        Flexible(
-                          child: Text(r.summary,
-                              style: const TextStyle(
-                                  fontSize: 12, fontWeight: FontWeight.w600),
-                              overflow: TextOverflow.ellipsis),
-                        ),
-                        if (r.protected) ...[
-                          const SizedBox(width: 8),
-                          Icon(Icons.shield_outlined,
-                              size: 13, color: BeacleColors.accent),
-                        ],
-                      ]),
-                      const SizedBox(height: 2),
-                      SelectableText(r.raw,
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: BeacleColors.textDim,
-                              fontFamily: 'Consolas')),
-                      if (r.comment.isNotEmpty)
-                        Text(r.comment,
-                            style: TextStyle(
-                                fontSize: 11, color: BeacleColors.textDim)),
-                    ],
-                  ),
-                ),
-                if (r.id.isNotEmpty)
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 17),
-                    tooltip: context.l.t('delete'),
-                    color: BeacleColors.err,
-                    onPressed: canEdit ? () => _fwDelete(state, vps, r) : null,
-                  ),
-              ]),
-            ),
-          ),
-        if (open.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Text(context.l.t('fwOpenPorts'),
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          for (final p in open)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(children: [
-                SizedBox(
-                  width: 110,
-                  child: Text('${p.port}/${p.protocol}',
-                      style: const TextStyle(fontSize: 12, fontFamily: 'Consolas')),
-                ),
-                Expanded(
-                  child: Text(
-                    p.processName.isEmpty ? '—' : p.processName,
-                    style: TextStyle(fontSize: 12, color: BeacleColors.textDim),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ]),
-            ),
-        ],
-      ],
     );
   }
 

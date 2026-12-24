@@ -271,11 +271,12 @@ Only routes matching `permissions.api` are allowed, `"METHOD /path"` with
 
 A path must be in its plain form (no `..`, `//`, `%`). Never reachable,
 whatever the manifest says: `/api/plugins…` and an agent's plugin routes
-(a plugin cannot install or change plugins), `/api/shutdown`, and the
-terminals. Everything on a server goes through
+(a plugin cannot install or change plugins), `/api/mcp` (who may use the
+servers through MCP), `/api/shutdown`, and the terminals. Everything on a server goes through
 `/api/vps/{id}/agent/<agent route>` — the routes are those of
 [agent/api.go](../../agent/api.go) without their `/api`: docker, systemd,
-files, firewall, cron, processes, updates, reboot.
+files, databases, network, security, firewall, cron, processes, updates,
+reboot.
 
 Useful ones:
 

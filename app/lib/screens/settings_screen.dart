@@ -20,6 +20,7 @@ import '../update/agent_updater.dart';
 import '../update/app_updater.dart';
 import '../user_config.dart';
 import '../widgets/common.dart';
+import '../widgets/mcp_settings.dart';
 import '../widgets/plugins_settings.dart';
 import '../widgets/wg_switch.dart';
 
@@ -46,7 +47,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
   bool agentPickerBusy = false;
   bool agentUpdatingAll = false;
 
-  late final TabController _tabs = TabController(length: 6, vsync: this);
+  late final TabController _tabs = TabController(length: 7, vsync: this);
   bool? autostartOn;
 
   // Notifications tab
@@ -140,6 +141,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
               Tab(text: context.l.t('setNotify')),
               Tab(text: context.l.t('setWireGuard')),
               Tab(text: context.l.t('setPlugins')),
+              const Tab(text: 'MCP'),
             ],
           ),
         ),
@@ -153,6 +155,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
               _notifyTab(state),
               _wireGuardTab(state),
               const PluginsSettings(),
+              const McpSettings(),
             ],
           ),
         ),

@@ -222,10 +222,11 @@ class SmallButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ink = onPressed == null ? BeacleColors.textDim : color ?? BeacleColors.text;
     return OutlinedButton.icon(
       onPressed: onPressed,
-      icon: icon != null ? Icon(icon, size: 14, color: color ?? BeacleColors.text) : const SizedBox.shrink(),
-      label: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: color ?? BeacleColors.text)),
+      icon: icon == null ? null : Icon(icon, size: 14, color: ink),
+      label: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: ink)),
       style: OutlinedButton.styleFrom(
         side: BorderSide(color: BeacleColors.borderGlow),
         backgroundColor: BeacleColors.surfaceHi,

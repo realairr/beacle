@@ -328,6 +328,7 @@ ThemeData beacleTheme() {
       filled: true,
       fillColor: BeacleColors.surfaceHi,
       labelStyle: TextStyle(color: BeacleColors.textDim, fontSize: 12),
+      hintStyle: TextStyle(color: BeacleColors.textDim),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(BeacleRadius.control),
         borderSide: BorderSide(color: BeacleColors.border),

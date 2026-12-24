@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../api/api_client.dart';
+import '../api/file_transfer.dart';
 import '../l10n/strings.dart';
 import '../models/models.dart';
 import '../native_dialogs.dart';
@@ -20,7 +20,6 @@ import '../widgets/upload_dialog.dart';
 /// Upload chunk size. Base64 inflates it by a third and the whole thing rides
 /// one JSON frame through the agent tunnel, so stay well under the agent's
 /// 1 MiB cap.
-const _uploadChunk = 512 << 10;
 
 /// Remote file explorer: browse, edit text files, download and upload.
 /// Everything goes through the agent, so it works the same over Tailscale
@@ -359,28 +358,13 @@ class _FilesScreenState extends State<FilesScreen> {
     if (dest == null || !mounted) return;
     final t = _Transfer(e.name, false, e.size);
     setState(() => transfer = t);
-    final out = File(dest);
-    RandomAccessFile? raf;
     try {
-      raf = await out.open(mode: FileMode.write);
-      var offset = 0;
-      while (!t.cancelled) {
-        final c = await _api.fsRead(vpsId, e.path, offset: offset);
-        final bytes = base64Decode(c.data);
-        await raf.writeFrom(bytes);
-        offset += bytes.length;
-        if (mounted) setState(() => t..done = offset..total = c.size);
-        if (c.eof || bytes.isEmpty) break;
-      }
-      await raf.close();
-      raf = null;
-      if (t.cancelled) {
-        await out.delete();
-      } else if (mounted) {
-        showToast(context, context.l.f('fsDownloaded', {'name': e.name}));
-      }
+      final whole = await downloadFile(_api, vpsId, e.path, dest, (done, total) {
+        if (mounted) setState(() => t..done = done..total = total);
+        return !t.cancelled;
+      });
+      if (whole && mounted) showToast(context, context.l.f('fsDownloaded', {'name': e.name}));
     } catch (err) {
-      await raf?.close();
       if (mounted) showToast(context, '$err', error: true);
     } finally {
       if (mounted) setState(() => transfer = null);
@@ -434,38 +418,15 @@ class _FilesScreenState extends State<FilesScreen> {
     final label = _baseName(f.path);
     final t = _Transfer(label, true, total);
     setState(() => transfer = t);
-    RandomAccessFile? raf;
     try {
-      raf = await f.open();
-      var offset = 0;
-      do {
-        if (t.cancelled) return false;
-        await raf.setPosition(offset);
-        final chunk = await raf.read(_uploadChunk);
-        final last = offset + chunk.length >= total;
-        try {
-          final (received, _) = await _api.fsUpload(vpsId, dest, offset, base64Encode(chunk),
-              finalChunk: last, overwrite: overwrite);
-          offset = received;
-        } on ApiException catch (e) {
-          // A chunk that landed but whose answer got lost: the agent says
-          // where it is, so resume there instead of starting over.
-          final body = e.body;
-          if (e.status == 409 && body is Map && body['received'] is num) {
-            offset = (body['received'] as num).toInt();
-            continue;
-          }
-          rethrow;
-        }
-        if (mounted) setState(() => t.done = offset);
-        if (last) break;
-      } while (true);
-      return true;
+      return await uploadFile(_api, vpsId, f, dest, (done, _) {
+        if (mounted) setState(() => t.done = done);
+        return !t.cancelled;
+      }, overwrite: overwrite);
     } catch (e) {
       if (mounted) showToast(context, '$label: $e', error: true);
       return false;
     } finally {
-      await raf?.close();
       if (mounted) setState(() => transfer = null);
     }
   }

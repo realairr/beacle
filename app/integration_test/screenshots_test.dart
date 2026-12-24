@@ -310,6 +310,174 @@ final _plugins = {
   ],
 };
 
+Map<String, dynamic> _backup(String db, Duration age, int mb, String dir, {String on = 'db', String reason = 'manual'}) {
+  final at = DateTime.now().subtract(age);
+  final name = '$db-${at.toIso8601String().substring(0, 16).replaceAll(RegExp('[-:T]'), '')}.sql.gz';
+  return {
+    'file': name,
+    'path': '$dir/$name',
+    'database': db,
+    'kind': 'postgres',
+    'version': '16.6',
+    'vps_id': 'db',
+    'engine': 'pg-5432',
+    'reason': reason,
+    'size': mb << 20,
+    'raw_size': (mb * 6) << 20,
+    'sha256': 'a' * 64,
+    'made': at.toUtc().toIso8601String(),
+    'stored_on': on,
+  };
+}
+
+/// What the Databases, Network, Security and MCP screens ask for.
+dynamic _newer(String id, String rest) {
+  Map<String, dynamic> grant(String key, String who, String level) => {key: who, 'level': level};
+  switch (rest) {
+    case 'databases':
+      return {
+        'engines': [
+          if (id == 'db')
+            {'id': 'pg-5432', 'kind': 'postgres', 'name': 'PostgreSQL', 'version': '16.6', 'port': 5432, 'exposure': 'private', 'address': '10.0.0.4', 'databases': 3},
+          if (id == 'web')
+            {'id': 'docker-blog-db', 'kind': 'mysql', 'name': 'MariaDB', 'version': '11.4.4', 'container': 'blog-db', 'exposure': 'none', 'databases': 1, 'data_mount': '/srv/blog/db'},
+        ],
+        'jobs': [],
+        'backups': [
+          if (id == 'db') ...[
+            _backup('shop', const Duration(hours: 5), 212, '/var/backups/beacle-db'),
+            _backup('shop', const Duration(days: 6), 208, '/mnt/backup', reason: 'before_restore'),
+            _backup('analytics', const Duration(days: 2), 940, '/mnt/backup'),
+          ],
+        ],
+        'places': [
+          {'path': '/var/backups/beacle-db', 'free_bytes': 41 * _gb},
+          {'path': '/mnt/backup', 'free_bytes': 730 * _gb},
+        ],
+        'tailnet_ip': '100.64.0.11',
+      };
+    case 'databases/engine/pg-5432':
+      return {
+        'id': 'pg-5432', 'kind': 'postgres', 'name': 'PostgreSQL', 'version': '16.6', 'port': 5432, 'exposure': 'private', 'address': '10.0.0.4', 'databases': 3,
+        'data_bytes': 14 * _gb, 'connections': 23, 'max_connections': 100, 'uptime_seconds': 39 * 86400, 'disk_percent': 48.0, 'disk_free_bytes': 41 * _gb,
+        'list': [
+          {'name': 'analytics', 'size_bytes': 12 * _gb, 'owner': 'metrics', 'connections': 2, 'access': [grant('user', 'metrics', 'owner'), grant('user', 'grafana', 'read')]},
+          {'name': 'shop', 'size_bytes': 1900 << 20, 'owner': 'shop', 'connections': 20, 'access': [grant('user', 'shop', 'owner'), grant('user', 'grafana', 'read')]},
+          {'name': 'staging', 'size_bytes': 64 << 20, 'owner': 'shop', 'connections': 1, 'access': [grant('user', 'shop', 'owner')]},
+        ],
+        'users': [
+          {'name': 'grafana', 'system': false, 'connections': 1, 'access': [grant('database', 'analytics', 'read'), grant('database', 'shop', 'read')]},
+          {'name': 'metrics', 'system': false, 'connections': 1, 'access': [grant('database', 'analytics', 'owner')]},
+          {'name': 'postgres', 'system': true, 'connections': 0, 'access': []},
+          {'name': 'shop', 'system': false, 'connections': 21, 'access': [grant('database', 'shop', 'owner'), grant('database', 'staging', 'owner')]},
+        ],
+      };
+    case 'network':
+      return {
+        'interfaces': [
+          {'name': 'eth0', 'kind': 'internet', 'up': true, 'addresses': ['203.0.113.29', '2001:db8:4f8::2'], 'rx_bytes': 812 * _gb, 'tx_bytes': 1430 * _gb},
+          {'name': 'enp7s0', 'kind': 'private', 'up': true, 'addresses': ['10.0.0.3'], 'rx_bytes': 96 * _gb, 'tx_bytes': 41 * _gb},
+          {'name': 'tailscale0', 'kind': 'tailscale', 'up': true, 'addresses': ['100.64.0.10'], 'rx_bytes': 3 * _gb, 'tx_bytes': 5 * _gb},
+          {'name': 'docker0', 'kind': 'containers', 'up': true, 'addresses': ['172.17.0.1'], 'rx_bytes': 22 * _gb, 'tx_bytes': 64 * _gb},
+        ],
+        'dns': [
+          {'server': '185.12.64.1', 'ms': 0.8, 'source': '/etc/systemd/resolved.conf.d/dns.conf'},
+          {'server': '1.1.1.1', 'ms': 5.2, 'source': '/etc/systemd/resolved.conf.d/dns.conf'},
+        ],
+        'routes': [
+          {'to': 'default', 'via': '172.31.1.1', 'dev': 'eth0', 'kind': 'internet'},
+          {'to': '10.0.0.0/16', 'via': '10.0.0.1', 'dev': 'enp7s0', 'kind': 'private'},
+        ],
+      };
+    case 'network/ports':
+      Map<String, dynamic> port(int n, String process, String by, String reach, String why, {String detail = '', bool protected = false}) =>
+          {'port': n, 'protocol': 'tcp', 'addresses': ['0.0.0.0'], 'process': process, 'started_by': by, 'reach': reach, 'why': why, 'detail': detail, 'firewall': 'ufw', 'protected': protected};
+      return [
+        port(22, 'sshd', 'ssh.service', 'internet', 'rule', protected: true),
+        port(80, 'caddy', 'caddy.service', 'internet', 'rule'),
+        port(443, 'caddy', 'caddy.service', 'internet', 'rule'),
+        port(3000, 'node', 'shop.service', 'nobody', 'rule'),
+        port(5432, 'postgres', 'postgresql@16-main.service', 'some', 'rule', detail: '10.0.0.0/24'),
+        port(6379, 'docker-proxy', 'container cache', 'internet', 'docker'),
+        port(8931, 'beacle-agent', 'beacle-agent.service', 'some', 'address', detail: '100.64.0.10', protected: true),
+        port(9000, 'php-fpm8.3', 'php8.3-fpm.service', 'server', 'loopback'),
+      ];
+    case 'network/connections':
+      Map<String, dynamic> conn(String a, int port, String process, int n, {bool inbound = true, bool ssh = false}) =>
+          {'address': a, 'port': port, 'inbound': inbound, 'process': process, 'count': n, 'ssh': ssh};
+      return [
+        conn('198.51.100.23', 443, 'caddy', 6),
+        conn('192.0.2.141', 443, 'caddy', 2),
+        conn('100.64.0.1', 22, 'sshd', 1, ssh: true),
+        conn('203.0.113.30', 5432, 'node', 20, inbound: false),
+      ];
+    case 'security':
+      return {
+        'ssh': {'installed': true, 'password': false, 'root_login': 'keys', 'port': 22},
+        'logins': [
+          {'user': 'deploy', 'address': '100.64.0.1', 'method': 'publickey', 'fingerprint': 'SHA256:k1', 'key_name': 'alex@laptop', 'at': _ago(const Duration(minutes: 12))},
+          {'user': 'deploy', 'address': '198.51.100.77', 'method': 'publickey', 'fingerprint': 'SHA256:k2', 'key_name': 'ci@github', 'at': _ago(const Duration(hours: 9)), 'new_address': true},
+          {'user': 'deploy', 'address': '100.64.0.1', 'method': 'publickey', 'fingerprint': 'SHA256:k1', 'key_name': 'alex@laptop', 'at': _ago(const Duration(days: 1))},
+          {'user': 'root', 'address': '100.64.0.1', 'method': 'publickey', 'fingerprint': 'SHA256:k3', 'key_name': 'alex@laptop', 'at': _ago(const Duration(days: 11))},
+        ],
+        'failed': [
+          {'address': '192.0.2.88', 'attempts': 214, 'users': ['root', 'admin', 'oracle'], 'more_users': 31, 'last': _ago(const Duration(minutes: 3)), 'banned': true},
+          {'address': '192.0.2.17', 'attempts': 4, 'users': ['ubuntu'], 'last': _ago(const Duration(minutes: 41)), 'banned': false},
+          {'address': '198.51.100.9', 'attempts': 3, 'users': ['git', 'test'], 'last': _ago(const Duration(hours: 6)), 'banned': false},
+        ],
+        'failed_total': 221,
+        'failed_addresses': 3,
+        'fail2ban': {
+          'installed': true, 'running': true, 'version': '1.0.2',
+          'jails': [
+            {'name': 'sshd', 'max_retry': 5, 'find_time': 600, 'ban_time': 86400, 'banned': 2, 'total': 148},
+            {'name': 'caddy-auth', 'max_retry': 10, 'find_time': 600, 'ban_time': 3600, 'banned': 0, 'total': 6},
+          ],
+          'bans': [
+            {'address': '192.0.2.88', 'jail': 'sshd', 'until': DateTime.now().add(const Duration(hours: 23, minutes: 40)).toUtc().toIso8601String()},
+            {'address': '192.0.2.203', 'jail': 'sshd', 'until': DateTime.now().add(const Duration(hours: 4)).toUtc().toIso8601String()},
+          ],
+        },
+        'users': [
+          {'name': 'root', 'rights': 'root', 'keys': 1, 'last_login': _ago(const Duration(days: 11))},
+          {'name': 'deploy', 'rights': 'docker', 'keys': 2, 'last_login': _ago(const Duration(minutes: 12))},
+          {'name': 'marta', 'rights': 'sudo', 'keys': 1, 'locked': true},
+        ],
+        'keys': [
+          {'user': 'root', 'name': 'alex@laptop', 'type': 'ed25519', 'fingerprint': 'SHA256:Zk3vN1bq7Xw0uYt5RfGh2LmPq8sJd4Ce6Ko9aVi1BnE', 'last_used': _ago(const Duration(days: 11))},
+          {'user': 'deploy', 'name': 'alex@laptop', 'type': 'ed25519', 'fingerprint': 'SHA256:Zk3vN1bq7Xw0uYt5RfGh2LmPq8sJd4Ce6Ko9aVi1BnE', 'last_used': _ago(const Duration(minutes: 12))},
+          {'user': 'deploy', 'name': 'ci@github', 'type': 'ed25519', 'fingerprint': 'SHA256:p7Hs2WcXe9TqLr4MvBn6YdKf1UjGa3Zi8Ob5NtEw0Rk', 'last_used': _ago(const Duration(hours: 9))},
+          {'user': 'marta', 'name': 'marta@old-pc', 'type': 'rsa 2048', 'fingerprint': 'SHA256:c4Jt8QyVu1SxPz6HnWe3RbLm5KgFd7Ao2Ti9CkMs0Xq'},
+        ],
+      };
+  }
+  return null;
+}
+
+Map<String, dynamic> get _mcp => {
+      'clients': [
+        {'id': 'c1', 'name': 'Claude Code', 'created_at': _ago(const Duration(days: 9)), 'last_used': _ago(const Duration(minutes: 4))},
+        {'id': 'c2', 'name': 'OpenCode', 'created_at': _ago(const Duration(days: 2))},
+      ],
+      'servers': [
+        for (final v in _fleet)
+          {
+            'id': v['id'],
+            'name': v['name'],
+            'ssh': false,
+            'mode': switch (v['id']) { 'lab' => 'full', 'db' => 'off', 'edge' => 'custom', _ => 'read' },
+            'tools': v['id'] == 'edge' ? ['list_containers', 'container_logs', 'control_container'] : [],
+          },
+        {'id': 'h1', 'name': 'router', 'ssh': true, 'mode': 'off', 'tools': []},
+        {'id': 'h2', 'name': 'nas', 'ssh': true, 'mode': 'full', 'tools': []},
+      ],
+      'tools': [
+        {'name': 'list_containers', 'group': 'docker', 'write': false, 'ssh': false},
+        {'name': 'container_logs', 'group': 'docker', 'write': false, 'ssh': false},
+        {'name': 'control_container', 'group': 'docker', 'write': true, 'ssh': false},
+      ],
+    };
+
 class _FakeApi extends ApiClient {
   _FakeApi() : super('');
   final unknown = <String>{};
@@ -322,6 +490,7 @@ class _FakeApi extends ApiClient {
     }
     if (p == '/api/alerts') return _alerts;
     if (p == '/api/plugins') return _plugins;
+    if (p == '/api/mcp') return _mcp;
     if (p == '/api/vps') return _fleet;
     if (p == '/api/health') return {'ok': true};
     if (p == '/api/ssh/hosts') {
@@ -353,6 +522,8 @@ class _FakeApi extends ApiClient {
       final id = m[1]!, rest = m[2]!;
       final snap = _snapshots.firstWhere((s) => (s['vps'] as Map)['id'] == id);
       if (rest == 'history') return _history(id);
+      final newer = _newer(id, rest);
+      if (newer != null) return newer;
       if (rest == 'system/processes' || rest == 'processes') return _processes;
       if (rest == 'ports') return snap['ports'] ?? [];
       if (rest == 'snapshot') return snap;
@@ -400,17 +571,17 @@ class _FakeApi extends ApiClient {
       if (rest == 'firewall/status') {
         return {
           'backend': 'ufw',
-          'backend_detail': 'ufw 0.36.2',
+          'cloud': 'oracle',
           'enabled': true,
           'editable': true,
           'default_incoming': 'deny',
           'protected_ports': [22, 8931],
           'rules': [
-            {'id': '1', 'action': 'allow', 'proto': 'tcp', 'port': '22', 'comment': 'ssh', 'protected': true},
-            {'id': '2', 'action': 'allow', 'proto': 'tcp', 'port': '80', 'comment': 'http'},
-            {'id': '3', 'action': 'allow', 'proto': 'tcp', 'port': '443', 'comment': 'https'},
-            {'id': '4', 'action': 'allow', 'proto': 'tcp', 'port': '5432', 'source': '10.0.0.0/24', 'comment': 'postgres from the private network'},
-            {'id': '5', 'action': 'deny', 'proto': 'tcp', 'port': '3000'},
+            {'id': '1', 'action': 'allow', 'proto': 'tcp', 'port': '22', 'comment': 'ssh', 'raw': '22/tcp ALLOW IN Anywhere # ssh', 'protected': true},
+            {'id': '2', 'action': 'allow', 'proto': 'tcp', 'port': '80', 'comment': 'http', 'raw': '80/tcp ALLOW IN Anywhere # http'},
+            {'id': '3', 'action': 'allow', 'proto': 'tcp', 'port': '443', 'comment': 'https', 'raw': '443/tcp ALLOW IN Anywhere # https'},
+            {'id': '4', 'action': 'allow', 'proto': 'tcp', 'port': '5432', 'source': '10.0.0.0/24', 'comment': 'postgres', 'raw': '5432/tcp ALLOW IN 10.0.0.0/24 # postgres'},
+            {'id': '5', 'action': 'deny', 'proto': 'tcp', 'port': '3000', 'raw': '3000/tcp DENY IN Anywhere'},
           ],
           'open_ports': snap['ports'] ?? [],
         };
@@ -496,7 +667,7 @@ void main() {
     ));
 
     Future<void> settle() async {
-      for (var i = 0; i < 20; i++) {
+      for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
     }
@@ -557,14 +728,37 @@ void main() {
     await shot('docker-images');
     await tab('Compose');
     await shot('docker-compose');
+    await nav('Databases');
+    // The first server with databases is web-1; the one worth showing is on db-1.
+    await tester.tap(find.textContaining('PostgreSQL').first);
+    await settle();
+    await tester.tap(find.text('shop').first);
+    await shot('databases');
+    await tab('Backups');
+    await shot('databases-backups');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Restore').first);
+    await shot('databases-restore');
+    await tab('Cancel');
     await nav('Services');
     await shot('services');
     await tab('processes');
     await shot('services-processes');
     await tab('cron');
     await shot('services-cron');
-    await tab('firewall');
-    await shot('services-firewall');
+    await nav('Network');
+    await shot('network');
+    await tab('Ports');
+    await shot('network-ports');
+    await tab('Connections');
+    await shot('network-connections');
+    await tab('Firewall');
+    await shot('network-firewall');
+    await nav('Security');
+    await shot('security');
+    await tab('Bans');
+    await shot('security-bans');
+    await tab('Users and keys');
+    await shot('security-users');
     await nav('Proxy');
     await shot('proxy');
     await nav('Alerts');
@@ -581,6 +775,7 @@ void main() {
       ('Notifications', 'settings-notifications'),
       ('WireGuard', 'settings-wireguard'),
       ('Plugins', 'settings-plugins'),
+      ('MCP', 'settings-mcp'),
     ]) {
       await tab(label);
       await shot(name);
@@ -591,6 +786,6 @@ void main() {
     // Let the screens' refresh timers go before the binding checks for them.
     await tester.pumpWidget(const SizedBox());
     state.dispose();
-    await tester.pump(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 1));
   }, skip: out == null);
 }

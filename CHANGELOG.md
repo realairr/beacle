@@ -8,6 +8,19 @@
   the servers through the panel instead of SSH, each with its own token.
   Access is set per server: off, read only, full, or chosen tools. Every
   change is in the history under the agent's name.
+- **Databases** — PostgreSQL, MariaDB and MySQL found on every server, also
+  in containers: databases, users and who may do what, backups to any disk
+  or to another server, restore over the original or next to it. A restore
+  and a delete save the current state first, with apps kept out so nothing
+  they save in between is lost. If an app uses the MySQL root account, which
+  cannot be locked out, Beacle stops and says so.
+- **Network** — traffic, listening ports with who can reach each one and
+  why, open connections, DNS servers and routes. The firewall moved here
+  from Services. Servers in Oracle Cloud, Google Cloud and AWS are recognised:
+  Beacle says that a port also has to be opened in the provider's console.
+- **Security** — SSH logins and failed attempts, Fail2Ban bans and rules,
+  users and their SSH keys. Beacle does not take away the last way in for
+  an administrator and does not ban an address with an open SSH session.
 
 ### Security
 
@@ -25,6 +38,9 @@
 - **Firewall: the wrong one was shown** — with ufw installed but switched
   off, its empty list hid the iptables rules that were really in force.
   Beacle now picks the firewall that is active.
+- **Firewall: SSH port guard** — rules written as a ufw app profile
+  (`OpenSSH`) are recognised as SSH, and the port of a live SSH session is
+  protected even when sshd does not listen on the port in its config.
 
 - **Servers at 1280 px** — the disk and network panels no longer overflow;
   the detail panels go two per row in narrow windows.

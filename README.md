@@ -79,11 +79,41 @@ systemd units, processes, screen and nohup sessions side by side, sortable by CP
 
 ![Services](docs/screenshots/services.png)
 
-Processes you can kill, cron jobs and systemd timers, and the firewall with the ports that are actually listening — each one tab over.
+Processes you can kill, cron jobs and systemd timers — each one tab over.
 
-| Processes | Cron | Firewall |
+| Processes | Cron |
+|---|---|
+| ![Services — processes](docs/screenshots/services-processes.png) | ![Services — cron](docs/screenshots/services-cron.png) |
+
+### Databases
+
+PostgreSQL, MariaDB and MySQL on every server, also in containers: databases, users and who may do what. Back up to any disk or to another server, and restore over the original or next to it. The current state is saved first, so a restore can be undone.
+
+![Databases](docs/screenshots/databases.png)
+
+| Backups | Restore |
+|---|---|
+| ![Databases — backups](docs/screenshots/databases-backups.png) | ![Databases — restore](docs/screenshots/databases-restore.png) |
+
+### Network
+
+Traffic, open connections, DNS and routes, every listening port with who can reach it and why, and the firewall. On Oracle Cloud, Google Cloud and AWS it reminds you that a port also has to be opened in the provider's console.
+
+![Network](docs/screenshots/network.png)
+
+| Ports | Connections | Firewall |
 |---|---|---|
-| ![Services — processes](docs/screenshots/services-processes.png) | ![Services — cron](docs/screenshots/services-cron.png) | ![Services — firewall](docs/screenshots/services-firewall.png) |
+| ![Network — ports](docs/screenshots/network-ports.png) | ![Network — connections](docs/screenshots/network-connections.png) | ![Network — firewall](docs/screenshots/network-firewall.png) |
+
+### Security
+
+Who signed in over SSH and who tried, Fail2Ban bans and rules, users and their SSH keys. Beacle will not take away the last way in for an administrator.
+
+![Security](docs/screenshots/security.png)
+
+| Bans | Users |
+|---|---|
+| ![Security — bans](docs/screenshots/security-bans.png) | ![Security — users](docs/screenshots/security-users.png) |
 
 ### Proxy
 
@@ -129,6 +159,12 @@ Theme, language, startup and tray behaviour — plus app and agent updates, back
 |---|---|---|
 | ![Settings — notifications](docs/screenshots/settings-notifications.png) | ![Settings — WireGuard](docs/screenshots/settings-wireguard.png) | ![Settings — plugins](docs/screenshots/settings-plugins.png) |
 
+### AI agents (MCP)
+
+Claude Code and other MCP clients can work on your servers through the panel instead of SSH. Each server is off, read only, full, or limited to the tools you pick, and every change is in the history under the agent's name.
+
+![Settings — MCP](docs/screenshots/settings-mcp.png)
+
 ---
 
 ## What it actually does
@@ -146,11 +182,14 @@ All traffic goes over Tailscale, outbound-only, so you don't need to open any po
 - **Overview** — the whole fleet at a glance, plus whatever needs attention
 - **Servers** — CPU per core, memory, disks, network per VPS, live, with 7 days of recorded history you can scroll back through
 - **Docker** — containers, images, volumes, networks, compose; logs and exec included
+- **Databases** — PostgreSQL, MariaDB and MySQL: users and access, backups, restore
 - **Services** — systemd units, processes, screen and nohup sessions in one sortable list
+- **Network** — traffic, ports and who can reach them, connections, DNS, firewall
+- **Security** — SSH logins, Fail2Ban, users and SSH keys
 - **Proxy** — GUI for Caddy or Nginx Proxy Manager, no manual config editing, with a port checker
 - **Map** — where your servers physically are
 - **Alerts** — thresholds breached (CPU, RAM, disk, server offline), with hysteresis so it doesn't spam every 5 seconds
-- **Settings** — theme (dark, light or system), language, startup and tray behaviour, agent updates, backend status
+- **Settings** — theme (dark, light or system), language, startup and tray behaviour, agent updates, backend status, access for AI agents (MCP)
 - **Search** — Ctrl+K (⌘K on macOS) or the field in the top bar finds any server, container, service, screen session, proxy site or page and takes you there
 
 ---
