@@ -359,20 +359,20 @@ type OSPackage struct {
 
 // OSUpdates is the pending system update state of a host.
 type OSUpdates struct {
-	Manager       string      `json:"manager"` // "apt" | "dnf" | "" when none found
-	Packages      []OSPackage `json:"packages"`
-	SecurityCount int         `json:"security_count"`
-	RebootRequired bool       `json:"reboot_required"`
-	CheckedAt     string      `json:"checked_at"`
+	Manager        string      `json:"manager"` // "apt" | "dnf" | "" when none found
+	Packages       []OSPackage `json:"packages"`
+	SecurityCount  int         `json:"security_count"`
+	RebootRequired bool        `json:"reboot_required"`
+	CheckedAt      string      `json:"checked_at"`
 }
 
 // OSUpdateJob tracks a background `upgrade -y` run.
 type OSUpdateJob struct {
-	Running   bool   `json:"running"`
-	StartedAt string `json:"started_at,omitempty"`
+	Running    bool   `json:"running"`
+	StartedAt  string `json:"started_at,omitempty"`
 	FinishedAt string `json:"finished_at,omitempty"`
-	ExitCode  int    `json:"exit_code"`
-	Output    string `json:"output,omitempty"` // tail of the run
+	ExitCode   int    `json:"exit_code"`
+	Output     string `json:"output,omitempty"` // tail of the run
 }
 
 // CronEntry uses an ordinal for personal entries and a revision-bound ID for
@@ -419,27 +419,33 @@ type CronEntrySpec struct {
 // panel only sends IDs and specs — never raw commands.
 type FirewallRule struct {
 	ID        string `json:"id"`
-	Action    string `json:"action"` // "allow" | "deny" | "other"
-	Proto     string `json:"proto"`  // "tcp" | "udp" | "any"
-	Port      string `json:"port"`   // "80", "8000:8010", "" when the rule is not port-scoped
-	Source    string `json:"source"` // CIDR/IP or "" for anywhere
+	Action    string `json:"action"`              // "allow" | "deny" | "other"
+	Proto     string `json:"proto"`               // "tcp" | "udp" | "any"
+	Port      string `json:"port"`                // "80", "8000:8010", "" when the rule is not port-scoped
+	Source    string `json:"source"`              // CIDR/IP or "" for anywhere
 	Interface string `json:"interface,omitempty"` // set when it only counts for traffic coming in there
 	Comment   string `json:"comment,omitempty"`
-	Raw       string `json:"raw"` // backend-native line, for display
+	Raw       string `json:"raw"`       // backend-native line, for display
 	Protected bool   `json:"protected"` // guard: deleting needs force, the panel confirms twice
 }
 
 // FirewallStatus is the whole input-filtering picture of a host.
 type FirewallStatus struct {
-	Backend         string         `json:"backend"` // "ufw" | "firewalld" | "iptables" | "nftables" | "none"
+	Backend         string         `json:"backend"`                  // "ufw" | "firewalld" | "iptables" | "nftables" | "none"
 	BackendDetail   string         `json:"backend_detail,omitempty"` // e.g. zone, or which nft table
 	Enabled         bool           `json:"enabled"`
 	DefaultIncoming string         `json:"default_incoming,omitempty"` // "allow" | "deny" | ""
 	Note            string         `json:"note,omitempty"`             // caveats, e.g. no persistence
 	Editable        bool           `json:"editable"`                   // false for nftables/none
 	Rules           []FirewallRule `json:"rules"`
-	ProtectedPorts  []int          `json:"protected_ports"` // ssh + agent ports the guard defends
-	OpenPorts       []PortInfo     `json:"open_ports"`      // listeners, so allows match reality
+	// IPv6 rules of an iptables firewall (ip6tables), listed and changed apart
+	// from the IPv4 ones. Their ids start with "6:". ufw and firewalld rules
+	// count for both, so those leave these empty.
+	HasIPv6          bool           `json:"has_ipv6,omitempty"`
+	Rules6           []FirewallRule `json:"rules6,omitempty"`
+	DefaultIncoming6 string         `json:"default_incoming6,omitempty"`
+	ProtectedPorts   []int          `json:"protected_ports"` // ssh + agent ports the guard defends
+	OpenPorts        []PortInfo     `json:"open_ports"`      // listeners, so allows match reality
 	// Cloud: "oracle" | "google" | "aws" when the server runs there. Those
 	// have a firewall of their own in front of it, which Beacle cannot see.
 	Cloud string `json:"cloud,omitempty"`
@@ -447,10 +453,11 @@ type FirewallStatus struct {
 
 // FirewallRuleSpec is a rule the panel wants added.
 type FirewallRuleSpec struct {
-	Action  string `json:"action"` // "allow" | "deny"
-	Proto   string `json:"proto"`  // "tcp" | "udp"
-	Port    string `json:"port"`   // "80" or "8000-8010"/"8000:8010"; "" only with Source on deny
+	Action  string `json:"action"`           // "allow" | "deny"
+	Proto   string `json:"proto"`            // "tcp" | "udp"
+	Port    string `json:"port"`             // "80" or "8000-8010"/"8000:8010"; "" only with Source on deny
 	Source  string `json:"source,omitempty"` // optional CIDR/IP restriction
+	IPv6    bool   `json:"ipv6,omitempty"`   // iptables only: an ip6tables rule
 	Comment string `json:"comment,omitempty"`
 }
 
@@ -478,7 +485,7 @@ type FirewallDeleteRequest struct {
 
 // FirewallDryRunRequest previews allow/deny/delete without changing anything.
 type FirewallDryRunRequest struct {
-	Action string            `json:"action"` // "allow" | "deny" | "delete"
+	Action string            `json:"action"`         // "allow" | "deny" | "delete"
 	Spec   *FirewallRuleSpec `json:"spec,omitempty"` // allow/deny
 	ID     string            `json:"id,omitempty"`   // delete
 }
@@ -895,7 +902,7 @@ type RegisterRequest struct {
 	TailscaleName string `json:"tailscale_name"`
 	TailscaleIP   string `json:"tailscale_ip"`
 	// PublicIP is the VPS egress address (e.g. from ipify) used for map geolocation.
-	PublicIP     string `json:"public_ip,omitempty"`
+	PublicIP string `json:"public_ip,omitempty"`
 	// LanIP is the 192.168.x.x on a physical interface, reported so the panel
 	// can show the home-LAN address of CGNAT servers. Empty everywhere else.
 	LanIP        string `json:"lan_ip,omitempty"`
@@ -1076,37 +1083,37 @@ const (
 )
 
 type VPS struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Host          string    `json:"host"` // Tailscale IPv4, or the public IP on WireGuard
-	TailscaleName string    `json:"tailscale_name"`
-	PublicIP      string    `json:"public_ip,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Host          string `json:"host"` // Tailscale IPv4, or the public IP on WireGuard
+	TailscaleName string `json:"tailscale_name"`
+	PublicIP      string `json:"public_ip,omitempty"`
 	// LanIP is the 192.168.x.x the agent saw on its own NIC. Only home
 	// (CGNAT) servers report one; datacenter boxes leave it empty.
-	LanIP         string    `json:"lan_ip,omitempty"`
+	LanIP string `json:"lan_ip,omitempty"`
 	// Transport is how the agent reaches the panel: TransportTailscale (also
 	// when blank, for servers added before 2.0) or TransportWireGuard.
 	Transport string `json:"transport,omitempty"`
 	// WGEndpoint is the public ip:port the backend handshakes with. Kept apart
 	// from PublicIP, which is whatever egress address the agent reports.
-	WGEndpoint  string `json:"wg_endpoint,omitempty"`
-	WGTunnelIP  string `json:"wg_tunnel_ip,omitempty"`
-	WGPublicKey string `json:"wg_public_key,omitempty"`
-	Latitude      float64   `json:"latitude"`
-	Longitude     float64   `json:"longitude"`
-	Location      string    `json:"location"`
+	WGEndpoint  string  `json:"wg_endpoint,omitempty"`
+	WGTunnelIP  string  `json:"wg_tunnel_ip,omitempty"`
+	WGPublicKey string  `json:"wg_public_key,omitempty"`
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
+	Location    string  `json:"location"`
 	// LocationManual: panel user pinned lat/lon; automatic geo from PublicIP is skipped.
 	LocationManual bool `json:"location_manual,omitempty"`
-	Weight        int       `json:"weight"`
+	Weight         int  `json:"weight"`
 	// Tags group servers across the panel (#prod, #db). Free-form, matched
 	// case-insensitively by the UI filter.
-	Tags   []string        `json:"tags,omitempty"`
-	Status VPSStatus       `json:"status"`
+	Tags   []string  `json:"tags,omitempty"`
+	Status VPSStatus `json:"status"`
 	// Thresholds overrides the global alert thresholds for this server only.
 	// Nil means "use globals"; a zero value inside means "global for this metric".
 	Thresholds *VPSThresholds `json:"thresholds,omitempty"`
-	AgentPort     int       `json:"agent_port"`
-	AgentVer      string    `json:"agent_version"`
+	AgentPort  int            `json:"agent_port"`
+	AgentVer   string         `json:"agent_version"`
 	// AgentDigest identifies the exact binary a server is running; see
 	// RegisterRequest.
 	AgentDigest string `json:"agent_digest,omitempty"`
@@ -1188,12 +1195,12 @@ const (
 type AlertType string
 
 const (
-	AlertCPUHigh      AlertType = "cpu_high"
-	AlertMemHigh      AlertType = "mem_high"
-	AlertDiskHigh     AlertType = "disk_high"
-	AlertServiceDown  AlertType = "service_down"
-	AlertDockerCrash  AlertType = "docker_crash"
-	AlertProxyError   AlertType = "proxy_error"
+	AlertCPUHigh     AlertType = "cpu_high"
+	AlertMemHigh     AlertType = "mem_high"
+	AlertDiskHigh    AlertType = "disk_high"
+	AlertServiceDown AlertType = "service_down"
+	AlertDockerCrash AlertType = "docker_crash"
+	AlertProxyError  AlertType = "proxy_error"
 	// AlertCertExpiring: a proxied domain's certificate expires within
 	// CertWarnDays (warning) or CertCritDays (critical), or already has.
 	AlertCertExpiring AlertType = "cert_expiring"

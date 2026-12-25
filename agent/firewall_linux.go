@@ -75,8 +75,11 @@ func firewallActive(backend string) bool {
 		out, err := runCmd(15*time.Second, "firewall-cmd", "--state")
 		return err == nil && strings.TrimSpace(out) == "running"
 	case fwBackendIptables:
-		out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
-		return err == nil && iptablesFilters(out)
+		// Rules for IPv6 alone make it the firewall too.
+		return slices.ContainsFunc([]string{"iptables", "ip6tables"}, func(bin string) bool {
+			out, err := runCmd(15*time.Second, bin, "-S", "INPUT")
+			return err == nil && iptablesFilters(out)
+		})
 	case fwBackendNFT:
 		chains, err := nftInput()
 		return err == nil && nftFilters(chains)
@@ -226,6 +229,9 @@ func validateFWSpec(spec shared.FirewallRuleSpec) (shared.FirewallRuleSpec, erro
 			return spec, err
 		}
 		spec.Source = source
+		if spec.IPv6 && !strings.Contains(source, ":") {
+			return spec, fmt.Errorf("%s is an IPv4 address, so it does not fit an IPv6 rule", source)
+		}
 	}
 	if spec.Port == "" {
 		// A port-less rule is a whole-IP verdict — meaningful only as a
@@ -477,14 +483,20 @@ func detectCloud(sys string) string {
 }
 
 func markProtectedRules(st *shared.FirewallStatus) {
-	for i := range st.Rules {
-		r := &st.Rules[i]
+	for _, rules := range [][]shared.FirewallRule{st.Rules, st.Rules6} {
+		markProtected(rules, st.ProtectedPorts)
+	}
+}
+
+func markProtected(rules []shared.FirewallRule, protected []int) {
+	for i := range rules {
+		r := &rules[i]
 		if r.ID == "" || r.Action != "allow" {
 			continue
 		}
 		// Proto is ignored on purpose: a tcp allow on 22 guards the ssh
 		// port even if some backend reports the rule as "any".
-		for _, p := range st.ProtectedPorts {
+		for _, p := range protected {
 			if fwPortCovers(r.Port, p) {
 				r.Protected = true
 				break
@@ -883,11 +895,17 @@ func iptablesStatus(st *shared.FirewallStatus) error {
 	}
 	st.Enabled = true // no daemon to be down; the chain is the firewall
 	st.Rules, st.DefaultIncoming = parseIptablesRules(out)
+	if six := ip6Status(); six.Enabled {
+		st.HasIPv6, st.Rules6, st.DefaultIncoming6 = true, six.Rules, six.DefaultIncoming
+		for i := range st.Rules6 {
+			st.Rules6[i].ID = "6:" + st.Rules6[i].ID
+		}
+	} else {
+		st.Note = "IPv4 only."
+	}
 	if _, err := exec.LookPath("netfilter-persistent"); err != nil {
 		if _, err := exec.LookPath("iptables-save"); err == nil {
-			st.Note = "IPv4 only. Rules do not survive reboot — install iptables-persistent (netfilter-persistent save)."
-		} else {
-			st.Note = "IPv4 only."
+			st.Note = strings.TrimSpace(st.Note + " Rules do not survive reboot — install iptables-persistent (netfilter-persistent save).")
 		}
 	}
 	markProtectedRules(st)
@@ -1040,18 +1058,27 @@ func iptablesArgs(spec shared.FirewallRuleSpec, allow bool, at int) []string {
 	return append(args, "-j", target, "-m", "comment", "--comment", comment)
 }
 
+// iptablesBin picks the program for a rule: IPv6 has a chain of its own.
+func iptablesBin(ipv6 bool) string {
+	if ipv6 {
+		return "ip6tables"
+	}
+	return "iptables"
+}
+
 // iptablesCommand reads the chain first, for where the rule has to go.
 func iptablesCommand(spec shared.FirewallRuleSpec, allow bool) ([]string, error) {
-	out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
+	bin := iptablesBin(spec.IPv6 || strings.Contains(spec.Source, ":"))
+	out, err := runCmd(15*time.Second, bin, "-S", "INPUT")
 	if err != nil {
-		return nil, fmt.Errorf("iptables: %v", err)
+		return nil, fmt.Errorf("%s: %v", bin, err)
 	}
 	rules, _ := parseIptablesRules(out)
 	at := iptablesDenyAt(rules)
 	if allow {
 		at = iptablesAllowAt(rules, spec)
 	}
-	return iptablesArgs(spec, allow, at), nil
+	return append([]string{bin}, iptablesArgs(spec, allow, at)...), nil
 }
 
 func iptablesPersist() {
@@ -1062,29 +1089,41 @@ func iptablesPersist() {
 }
 
 func iptablesRun(spec shared.FirewallRuleSpec, allow bool) error {
-	args, err := iptablesCommand(spec, allow)
+	cmd, err := iptablesCommand(spec, allow)
 	if err != nil {
 		return err
 	}
+	bin, args := cmd[0], cmd[1:]
 	if !allow && args[0] == "-I" {
 		// The same block further down is moved, not doubled.
-		_, _ = runCmd(30*time.Second, "iptables", append([]string{"-D", "INPUT"}, args[3:]...)...)
+		_, _ = runCmd(30*time.Second, bin, append([]string{"-D", "INPUT"}, args[3:]...)...)
 	}
-	out, err := runCmd(30*time.Second, "iptables", args...)
+	out, err := runCmd(30*time.Second, bin, args...)
 	if err != nil {
-		return fmt.Errorf("iptables: %s", firstLine(out))
+		return fmt.Errorf("%s: %s", bin, firstLine(out))
 	}
 	iptablesPersist()
 	return nil
 }
 
-func iptablesDelete(id string) error {
-	if _, err := strconv.Atoi(id); err != nil {
-		return fmt.Errorf("bad iptables rule number %q", id)
+// iptablesDeleteArgs is the command for a rule id: a position, after "6:" for
+// ip6tables.
+func iptablesDeleteArgs(id string) ([]string, error) {
+	n, ipv6 := strings.CutPrefix(id, "6:")
+	if _, err := strconv.Atoi(n); err != nil {
+		return nil, fmt.Errorf("bad iptables rule number %q", id)
 	}
-	out, err := runCmd(30*time.Second, "iptables", "-D", "INPUT", id)
+	return []string{iptablesBin(ipv6), "-D", "INPUT", n}, nil
+}
+
+func iptablesDelete(id string) error {
+	cmd, err := iptablesDeleteArgs(id)
 	if err != nil {
-		return fmt.Errorf("iptables delete: %s", firstLine(out))
+		return err
+	}
+	out, err := runCmd(30*time.Second, cmd[0], cmd[1:]...)
+	if err != nil {
+		return fmt.Errorf("%s delete: %s", cmd[0], firstLine(out))
 	}
 	iptablesPersist()
 	return nil
@@ -1352,6 +1391,15 @@ func firstLine(s string) string {
 	return s
 }
 
+// oneFamily refuses an IPv6-only rule where rules count for both: it would
+// open or close IPv4 as well.
+func oneFamily(backend string, spec shared.FirewallRuleSpec) error {
+	if spec.IPv6 && backend != fwBackendIptables {
+		return fmt.Errorf("%s rules count for IPv4 and IPv6 alike; only iptables has separate IPv6 rules", backend)
+	}
+	return nil
+}
+
 func joinNotes(first string, more []string) string {
 	if first != "" {
 		more = append([]string{first}, more...)
@@ -1365,7 +1413,7 @@ func (c *linuxCollector) denyNotes(backend string, spec shared.FirewallRuleSpec)
 	if (backend == fwBackendUFW || backend == fwBackendFirewalld) && !firewallActive(backend) {
 		notes = append(notes, "the firewall is switched off, so this block does nothing until it is turned on")
 	}
-	if spec.Port == "" || spec.Source != "" {
+	if spec.Port == "" || spec.Source != "" || spec.IPv6 {
 		return notes
 	}
 	lo, _, _, _ := parseFWPort(spec.Port)
@@ -1382,7 +1430,7 @@ func (c *linuxCollector) denyNotes(backend string, spec shared.FirewallRuleSpec)
 			six := shared.NetPort{Port: lo, Protocol: spec.Proto, Addresses: []string{"::"}}
 			portReach(&six, ip6Status())
 			if six.Reach != "nobody" {
-				notes = append(notes, "this closes IPv4 only: IPv6 stays open until ip6tables blocks it too")
+				notes = append(notes, "this closes IPv4 only: IPv6 stays open until the same block is added to the IPv6 rules")
 			}
 		}
 	}
@@ -1426,6 +1474,9 @@ func (c *linuxCollector) FirewallDryRun(req shared.FirewallDryRunRequest) (share
 	if action != "allow" && action != "deny" {
 		return out, fmt.Errorf("action must be allow, deny or delete")
 	}
+	if err := oneFamily(backend, spec); err != nil {
+		return out, err
+	}
 	if !allow {
 		warning, err := guardDeny(spec, c.protectedPorts())
 		if err != nil {
@@ -1455,11 +1506,11 @@ func (c *linuxCollector) FirewallDryRun(req shared.FirewallDryRunRequest) (share
 			}
 		}
 	case fwBackendIptables:
-		args, err := iptablesCommand(spec, allow)
+		cmd, err := iptablesCommand(spec, allow)
 		if err != nil {
 			return out, err
 		}
-		out.Commands = []string{shellJoin(append([]string{"iptables"}, args...))}
+		out.Commands = []string{shellJoin(cmd)}
 	}
 	return out, nil
 }
@@ -1491,9 +1542,10 @@ func fwDeleteCommand(backend, id string, protected []int) (string, string, error
 		return "", "", err
 	}
 	var found *shared.FirewallRule
-	for i := range st.Rules {
-		if st.Rules[i].ID == id {
-			found = &st.Rules[i]
+	all := append(slices.Clone(st.Rules), st.Rules6...)
+	for i := range all {
+		if all[i].ID == id {
+			found = &all[i]
 			break
 		}
 	}
@@ -1514,7 +1566,11 @@ func fwDeleteCommand(backend, id string, protected []int) (string, string, error
 		}
 		return shellJoin([]string{"firewall-cmd", "--permanent", "--zone=" + zone, op}) + " && firewall-cmd --reload", warning, nil
 	case fwBackendIptables:
-		return shellJoin([]string{"iptables", "-D", "INPUT", id}), warning, nil
+		cmd, err := iptablesDeleteArgs(id)
+		if err != nil {
+			return "", "", err
+		}
+		return shellJoin(cmd), warning, nil
 	}
 	return "", "", fmt.Errorf("unreachable")
 }
@@ -1533,7 +1589,11 @@ func (c *linuxCollector) FirewallAllow(spec shared.FirewallRuleSpec) (shared.Fir
 	}
 	fwMu.Lock()
 	defer fwMu.Unlock()
-	switch detectFirewall() {
+	backend := detectFirewall()
+	if err := oneFamily(backend, spec); err != nil {
+		return res, err
+	}
+	switch backend {
 	case fwBackendUFW:
 		err = ufwRun(spec, true)
 	case fwBackendFirewalld:
@@ -1566,6 +1626,9 @@ func (c *linuxCollector) FirewallDeny(spec shared.FirewallRuleSpec) (shared.Fire
 	fwMu.Lock()
 	defer fwMu.Unlock()
 	backend := detectFirewall()
+	if err := oneFamily(backend, spec); err != nil {
+		return res, err
+	}
 	switch backend {
 	case fwBackendUFW:
 		err = ufwRun(spec, false)

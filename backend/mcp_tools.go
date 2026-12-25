@@ -571,8 +571,9 @@ var mcpTools = []mcpTool{
 		{Name: "port", Type: "string", Desc: "80 or 8000-8010; empty only to deny an address"},
 		{Name: "proto", Type: "string", Desc: "Default tcp", Enum: []string{"tcp", "udp"}},
 		{Name: "source", Type: "string", Desc: "Only from this IP or CIDR"},
+		{Name: "ipv6", Type: "boolean", Desc: "iptables only: add an IPv6 rule (firewall_status has has_ipv6 and rules6). ufw and firewalld rules already count for both"},
 	}, Run: func(c *mcpCallCtx) (string, error) {
-		spec := shared.FirewallRuleSpec{Action: c.args.str("action"), Port: c.args.str("port"), Proto: c.args.str("proto"), Source: c.args.str("source")}
+		spec := shared.FirewallRuleSpec{Action: c.args.str("action"), Port: c.args.str("port"), Proto: c.args.str("proto"), Source: c.args.str("source"), IPv6: c.args.flag("ipv6")}
 		if spec.Proto == "" {
 			spec.Proto = "tcp"
 		}

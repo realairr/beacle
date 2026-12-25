@@ -134,6 +134,28 @@ func TestSourceWrittenAsIPv6(t *testing.T) {
 	}
 }
 
+func TestIPv6RulesAreTheirOwn(t *testing.T) {
+	if got, err := iptablesDeleteArgs("6:3"); err != nil || strings.Join(got, " ") != "ip6tables -D INPUT 3" {
+		t.Errorf("%v %v", got, err)
+	}
+	if got, err := iptablesDeleteArgs("3"); err != nil || got[0] != "iptables" {
+		t.Errorf("%v %v", got, err)
+	}
+	for _, id := range []string{"6:", "6:-x", "x"} {
+		if _, err := iptablesDeleteArgs(id); err == nil {
+			t.Errorf("accepted %q", id)
+		}
+	}
+	spec := shared.FirewallRuleSpec{Action: "deny", Proto: "tcp", Port: "80", IPv6: true}
+	if err := oneFamily(fwBackendUFW, spec); err == nil {
+		t.Error("an IPv6-only rule given to ufw")
+	}
+	spec.Source = "203.0.113.7"
+	if _, err := validateFWSpec(spec); err == nil {
+		t.Error("an IPv4 source in an IPv6 rule")
+	}
+}
+
 func TestDetectCloud(t *testing.T) {
 	for _, c := range []struct{ file, text, want string }{
 		{"class/dmi/id/chassis_asset_tag", "OracleCloud.com", "oracle"},
