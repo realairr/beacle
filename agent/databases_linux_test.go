@@ -235,3 +235,16 @@ func TestMyLockable(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBackupRecordAndSockets(t *testing.T) {
+	m := newDBManager(&Config{path: filepath.Join(t.TempDir(), "config.json")})
+	m.record("/b/a.sql.gz", "one")
+	m.record("/b/b.sql.gz", "two")
+	m.record("/b/a.sql.gz", "")
+	if r := m.records(); len(r) != 1 || r["/b/b.sql.gz"] != "two" {
+		t.Errorf("records: %v", r)
+	}
+	if got := pgConnect(`x' host=evil`); got != `\connect -reuse-previous=on 'dbname=\'x\\\' host=evil\''`+"\n" {
+		t.Errorf("connect: %q", got)
+	}
+}

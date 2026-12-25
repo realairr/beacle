@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -335,6 +336,7 @@ func (m *dbManager) dumpToFile(ctx context.Context, j *dbJob, e *dbEngine, db, f
 	if err := finishPart(f, b); err != nil {
 		return nil, err
 	}
+	m.record(b.Path, b.SHA256)
 	m.update(j, func() { j.Backup = b })
 	return b, nil
 }
@@ -414,7 +416,38 @@ func (m *dbManager) deleteBackup(p string) error {
 	if err != nil {
 		return err
 	}
+	m.record(b.Path, "")
 	return errors.Join(os.Remove(b.Path), os.Remove(b.Path+".json"))
+}
+
+// The agent keeps its own note of what each backup held. The folder may be
+// writable by others, who could swap a file together with its description.
+func (m *dbManager) recordsFile() string { return filepath.Join(m.cfg.StateDir(), "db-backups.json") }
+
+func (m *dbManager) records() map[string]string {
+	out := map[string]string{}
+	b, _ := os.ReadFile(m.recordsFile())
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// record notes a backup's checksum, or forgets it when sum is empty. A note
+// that cannot be written only means AI agents may not restore that backup.
+func (m *dbManager) record(path, sum string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	all := m.records()
+	if all[path] = sum; sum == "" {
+		delete(all, path)
+	}
+	b, _ := json.Marshal(all)
+	err := os.WriteFile(m.recordsFile()+".new", b, 0o600)
+	if err == nil {
+		err = os.Rename(m.recordsFile()+".new", m.recordsFile())
+	}
+	if err != nil {
+		log.Printf("databases: note of backup %s: %v", path, err)
+	}
 }
 
 // --------------------------------------------------------- server to server
@@ -540,6 +573,7 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+		m.record(b.Path, b.SHA256)
 		in.timer.Stop()
 		in.f = nil
 		m.forget(token)
@@ -833,7 +867,7 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 		return none, err
 	}
 	if req.OwnOnly {
-		if _, err := m.stored(p); err != nil {
+		if b, err := m.stored(p); err != nil || m.records()[p] != b.SHA256 {
 			return none, errors.New("only backups Beacle made can be restored this way; restore other files in the app")
 		}
 	}
@@ -864,6 +898,9 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 		f, err := checkDBFile(ctx, p, e.Kind, &j.bytes)
 		if err != nil {
 			return err
+		}
+		if was := m.records()[p]; was != "" && (f.meta == nil || f.meta.SHA256 != was) {
+			return errors.New("this backup is not the file Beacle saved under this name: someone changed it")
 		}
 		if f.kind != "" && f.kind != e.Kind {
 			return fmt.Errorf("this file is from another kind of database, not from %s", e.Name)

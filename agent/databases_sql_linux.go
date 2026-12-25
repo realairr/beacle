@@ -72,7 +72,7 @@ SELECT 'U', r.rolname, r.rolsuper, (SELECT count(*) FROM pg_stat_activity a WHER
 		case r[0] == "D" && len(r) == 6:
 			d.List = append(d.List, shared.DBDatabase{Name: r[1], SizeBytes: atou(r[2]), Owner: r[3], Connections: atoi(r[4]), Access: []shared.DBGrant{}})
 			if r[5] == "t" && dbOldName.MatchString(r[1]) {
-				script.WriteString("\\connect " + pgIdent(r[1]) + "\n" + pgAccess)
+				script.WriteString(pgConnect(r[1]) + pgAccess)
 			}
 		case r[0] == "U" && len(r) == 4:
 			d.Users = append(d.Users, shared.DBUser{Name: r[1], System: r[2] == "t", Connections: atoi(r[3]), Access: []shared.DBGrant{}})

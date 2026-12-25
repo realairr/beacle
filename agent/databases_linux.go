@@ -57,9 +57,16 @@ const dbQueryTimeout = 20 * time.Second
 var pgSocketDirs = []string{"/run/postgresql", "/var/run/postgresql", "/tmp"}
 var mysqlSockets = []string{"/run/mysqld/mysqld.sock", "/var/run/mysqld/mysqld.sock", "/var/lib/mysql/mysql.sock", "/tmp/mysql.sock"}
 
+// isSocket accepts a database's socket. In a folder anyone may write to, like
+// /tmp, only one made by a system account counts: any user could otherwise
+// pose as a database and be sent what Beacle runs.
 func isSocket(p string) bool {
 	st, err := os.Stat(p)
-	return err == nil && st.Mode()&os.ModeSocket != 0
+	if err != nil || st.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	dir, err := os.Stat(filepath.Dir(p))
+	return err == nil && (dir.Mode().Perm()&0o002 == 0 || st.Sys().(*syscall.Stat_t).Uid < 1000)
 }
 
 // systemEngines lists the engines running outside containers, without asking
@@ -289,6 +296,12 @@ func pgConn(db string) string {
 	return "dbname='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(db) + "'"
 }
 
+// pgConnect is psql's command to go on in another database. A bare name with
+// "=" in it would be read as where to connect.
+func pgConnect(db string) string {
+	return "\\connect -reuse-previous=on '" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(pgConn(db)) + "'\n"
+}
+
 // tail keeps the end of a client's error output.
 type tail struct{ b []byte }
 
@@ -309,15 +322,22 @@ func (t *tail) err(err error) error {
 	return err
 }
 
-// sql runs statements and returns the rows, split on tabs. MySQL escapes tabs
-// inside values itself; in PostgreSQL only names Beacle refuses contain them.
+// sql runs statements and returns the rows. MySQL escapes tabs and newlines
+// inside values itself. PostgreSQL does not, and anyone who may create a
+// database could forge rows with a name, so there a row ends with a NUL, which
+// no value can hold, and fields are split by a marker made up for the call.
 func (e *dbEngine) sql(db, script string) ([][]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dbQueryTimeout)
 	defer cancel()
 	if e.Kind == shared.DBPostgres && db == "" {
 		db = "postgres"
 	}
-	c, err := e.cmd(ctx, "query", e.clientArgs(db)...)
+	args, field, row := e.clientArgs(db), "\t", "\n"
+	if e.Kind == shared.DBPostgres {
+		field, row = dbRandom(12), "\x00"
+		args = append(args, "-F", field, "-0")
+	}
+	c, err := e.cmd(ctx, "query", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -331,9 +351,9 @@ func (e *dbEngine) sql(db, script string) ([][]string, error) {
 		return nil, stderr.err(err)
 	}
 	var rows [][]string
-	for line := range strings.Lines(out.String()) {
-		if line = strings.TrimRight(line, "\n"); line != "" {
-			rows = append(rows, strings.Split(line, "\t"))
+	for line := range strings.SplitSeq(out.String(), row) {
+		if line != "" {
+			rows = append(rows, strings.Split(line, field))
 		}
 	}
 	return rows, nil
