@@ -70,6 +70,7 @@ type Store struct {
 	snapshots map[string]*shared.VPSSnapshot
 	dirty     atomic.Bool
 	lastPeers []byte // wg-peers.json as last written
+	journalMu sync.Mutex
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -782,6 +783,34 @@ func (s *Store) ListAlerts() []shared.Alert {
 }
 
 // --- Action log --------------------------------------------------------------
+
+// journalMax is when the AI journal moves to .1, so it keeps one to two times
+// this much.
+const journalMax = 20 << 20
+
+// journal is the long record of what AI agents changed: the history in the
+// panel is short, and an agent can fill it in minutes. A line is written
+// before a change and another after it, so one that never ends is still there.
+func (s *Store) journal(entry any) {
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	p := filepath.Join(filepath.Dir(s.path), "mcp-log.jsonl")
+	if st, err := os.Stat(p); err == nil && st.Size() > journalMax {
+		_ = os.Rename(p, p+".1")
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = f.Write(append(b, '\n'))
+		err = errors.Join(err, f.Close())
+	}
+	if err != nil {
+		log.Printf("store: AI journal: %v", err)
+	}
+}
 
 const maxActions = 300
 

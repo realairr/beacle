@@ -26,6 +26,13 @@
 
 - **Panel token** — the local panel API now answers only the Beacle app;
   other accounts and programs on the computer are refused.
+- **AI agents** — read access no longer shows the passwords in the proxy's
+  config, "*" is not a service or container name, and every change also goes
+  to a long journal (`mcp-log.jsonl` in the panel's data folder) before and
+  after it runs.
+- **SSH logins** — an address that a user name or certificate could have
+  planted is not named. The last-administrator guard counts only accounts
+  that can become root for anything.
 - **Go 1.26.12 and new SSH library** — the panel and the agent are built
   without the known vulnerabilities the older versions had.
 

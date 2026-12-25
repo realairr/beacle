@@ -19,8 +19,9 @@ func TestSSHLines(t *testing.T) {
 		{"Accepted publickey for deploy from 198.51.100.9 port 5000 ssh2: RSA-CERT SHA256:abc ID x (serial 1) CA RSA SHA256:zzz", "deploy", "198.51.100.9", true},
 		{"Failed password for invalid user admin from 192.0.2.8 port 1 ssh2", "admin", "192.0.2.8", false},
 		// The name is the attacker's to choose; the address is not.
-		{"Invalid user x from 1.1.1.1 port 22 from 192.0.2.8 port 40", "x from 1.1.1.1 port 22", "192.0.2.8", false},
-		{"Failed password for invalid user a from 1.1.1.1 port 2 ssh2 from 192.0.2.8 port 1 ssh2", "a from 1.1.1.1 port 2 ssh2", "192.0.2.8", false},
+		// Which of two is real cannot be told, so neither is named.
+		{"Invalid user x from 1.1.1.1 port 22 from 192.0.2.8 port 40", "x from 1.1.1.1 port 22", "", false},
+		{"Accepted publickey for root from 192.0.2.8 port 1 ssh2: RSA-CERT SHA256:abc ID x from 1.1.1.1 port 2", "root", "192.0.2.8", true},
 		{"Connection closed by invalid user  192.0.2.8 port 40 [preauth]", "", "192.0.2.8", false},
 		{"Connection closed by authenticating user root ::ffff:192.0.2.8 port 40 [preauth]", "root", "192.0.2.8", false},
 	} {
@@ -28,6 +29,9 @@ func TestSSHLines(t *testing.T) {
 		if !ok || e.user != c.user || e.ip != c.ip || e.ok != c.ok {
 			t.Errorf("%q: %+v %v", c.line, e, ok)
 		}
+	}
+	if e, _ := parseSSHLine("Failed publickey for root from 192.0.2.8 port 1 ssh2: RSA-CERT SHA256:abc ID x from 1.1.1.1 port 2"); e.ip != "" {
+		t.Errorf("an address from a certificate's ID was named: %+v", e)
 	}
 	if _, ok := parseSSHLine("Invalid user Accepted password for root from 1.1.1.1 port 1 ssh2 from nowhere"); ok {
 		t.Error("a line without an address was read")
@@ -90,6 +94,13 @@ box:!:1:0:9:7:::`, "sudo:x:27:deploy\ndocker:x:999:box,deploy", now)
 	if len(list) != 5 || got["root"].rights != "root" || got["deploy"].rights != "sudo" || got["ops"].rights != "sudo" || got["box"].rights != "docker" {
 		t.Fatalf("%+v", list)
 	}
+	rules := "Defaults env_reset\n%sudo\tALL=(ALL:ALL) ALL\nbox ALL=(root) NOPASSWD: /usr/bin/apt\ngone ALL = (ALL) NOPASSWD:ALL\n"
+	for name, want := range map[string]bool{"deploy": true, "ops": false, "box": false, "gone": true} {
+		a := got[name]
+		if fullSudo(rules, name, a.groups, a.password) != want {
+			t.Errorf("%s: full sudo, want %v (groups %v)", name, want, a.groups)
+		}
+	}
 	if !got["deploy"].password || got["ops"].password || got["root"].password || !got["gone"].locked || got["deploy"].locked {
 		t.Fatalf("%+v", list)
 	}
@@ -100,8 +111,8 @@ func TestAdminWayIn(t *testing.T) {
 	key := []shared.SSHKey{{Fingerprint: "a"}}
 	keysOnly := parseSshdT("port 22\npasswordauthentication no\npermitrootlogin without-password\npubkeyauthentication yes")
 	passwords := parseSshdT("passwordauthentication yes\npermitrootlogin no")
-	root := person{account: account{name: "root", rights: "root"}, keys: key}
-	sudo := person{account: account{name: "ops", uid: 1000, rights: "sudo", password: true}}
+	root := person{account: account{name: "root", rights: "root", full: true}, keys: key}
+	sudo := person{account: account{name: "ops", uid: 1000, rights: "sudo", password: true, full: true}}
 	with := func(p person, f func(*person)) person { f(&p); return p }
 	withGroups := func(lines string) sshdConfig {
 		c := parseSshdT("passwordauthentication yes\n" + lines)
@@ -116,7 +127,8 @@ func TestAdminWayIn(t *testing.T) {
 	}{
 		{"root key", keysOnly, []person{root}, true},
 		{"no key left", keysOnly, []person{with(root, func(p *person) { p.keys = nil }), sudo}, false},
-		{"a plain user's key is no way in", keysOnly, []person{with(root, func(p *person) { p.uid, p.rights = 1001, "user" })}, false},
+		{"a plain user's key is no way in", keysOnly, []person{with(root, func(p *person) { p.uid, p.rights, p.full = 1001, "user", false })}, false},
+		{"sudo for some commands only", keysOnly, []person{with(root, func(p *person) { p.uid, p.rights, p.full = 1001, "sudo", false })}, false},
 		{"sudo user with password", passwords, []person{sudo}, true},
 		{"root refused by sshd", passwords, []person{root}, false},
 		{"locked", passwords, []person{with(sudo, func(p *person) { p.locked = true })}, false},

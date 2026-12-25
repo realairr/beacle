@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -209,7 +211,7 @@ func TestMCPListsOnlyUsableTools(t *testing.T) {
 func TestMCPArgumentsCannotLeaveTheirRoute(t *testing.T) {
 	r := newMCPRig(t, okAgent)
 	r.allow(mcpCustom, "docker_action", "docker_logs", "service_action")
-	for _, id := range []string{"../../system", "a/b", "x?y", "x%2Fy", "x#y", "..", ""} {
+	for _, id := range []string{"*", "../../system", "a/b", "x?y", "x%2Fy", "x#y", "..", ""} {
 		if _, bad := r.call("docker_action", map[string]any{"server": "web-1", "container": id, "action": "stop"}); !bad {
 			t.Errorf("container %q accepted", id)
 		}
@@ -255,6 +257,32 @@ func TestMCPRunCommandAndItsLog(t *testing.T) {
 	}
 	if d := log[1].Detail; strings.Contains(d, "hunter2") || !strings.Contains(d, "/etc/app.env") {
 		t.Errorf("file contents belong out of the log: %q", d)
+	}
+}
+
+func TestMCPReadAccessSeesNoProxySecrets(t *testing.T) {
+	r := newMCPRig(t, func(shared.AgentCommand) (int, string) {
+		return 200, `{"sites":[{"domain":"a.example","upstream":"http://u:pw-secret@10.0.0.2","raw_config":"basicauth pw-secret","basic_auth_hash":"pw-secret","headers":{"Authorization":"pw-secret"},"extra":{"x":"pw-secret"}}]}`
+	})
+	r.allow(mcpRead)
+	if out, bad := r.call("proxy_status", map[string]any{"server": "web-1"}); bad || strings.Contains(out, "pw-secret") || !strings.Contains(out, "a.example") {
+		t.Error(out)
+	}
+	r.allow(mcpFull)
+	if out, _ := r.call("proxy_status", map[string]any{"server": "web-1"}); !strings.Contains(out, "pw-secret") {
+		t.Error("full access edits the config, so it has to see it: " + out)
+	}
+}
+
+func TestMCPJournalKeepsStartAndEnd(t *testing.T) {
+	r := newMCPRig(t, okAgent)
+	r.allow(mcpFull)
+	r.call("write_file", map[string]any{"server": "web-1", "path": "/etc/app.env", "content": "KEY=hunter2"})
+	b, err := os.ReadFile(filepath.Join(r.s.dataDir, "mcp-log.jsonl"))
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if err != nil || len(lines) != 2 || !strings.Contains(lines[0], `"started"`) || !strings.Contains(lines[0], "/etc/app.env") ||
+		!strings.Contains(lines[1], `"ok"`) || strings.Contains(string(b), "hunter2") {
+		t.Errorf("journal: %v %s", err, b)
 	}
 }
 

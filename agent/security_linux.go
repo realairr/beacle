@@ -162,10 +162,12 @@ var (
 	// The names are whatever the other side sent, spaces and "from" included,
 	// so every pattern is held to the end of the line: the last address on it
 	// is the one sshd wrote.
-	sshOKRe     = regexp.MustCompile(`^Accepted (\S+) for (.*) from (\S+) port (\d+)(?: ssh2)?(?:: \S+ (SHA256:\S+))?.*$`)
+	// An account that signed in exists, so its name has no spaces.
+	sshOKRe     = regexp.MustCompile(`^Accepted (\S+) for (\S+) from (\S+) port (\d+)(?: ssh2)?(?:: \S+ (SHA256:\S+))?.*$`)
 	sshFailRe   = regexp.MustCompile(`^Failed (\S+) for (?:invalid user )?(.*) from (\S+) port (\d+)(?: ssh2)?(?:: .*)?$`)
 	sshGoneRe   = regexp.MustCompile(`^(?:Connection (?:closed|reset) by|Disconnected from) (?:authenticating|invalid) user (.*) (\S+) port (\d+)(?: \[preauth\])?$`)
 	sshNoUserRe = regexp.MustCompile(`^Invalid user (.*) from (\S+) port (\d+)$`)
+	sshPortRe   = regexp.MustCompile(` port \d+`)
 )
 
 func parseSSHLine(msg string) (sshEvent, bool) {
@@ -183,6 +185,12 @@ func parseSSHLine(msg string) (sshEvent, bool) {
 	}
 	a, err := netip.ParseAddr(e.ip)
 	e.ip = a.Unmap().String()
+	// On a refused attempt a user name or a certificate's ID can hold an
+	// address of the sender's choosing, before or after the real one. Then no
+	// address is named.
+	if !e.ok && len(sshPortRe.FindAllString(msg, 2)) > 1 {
+		e.ip = ""
+	}
 	return e, err == nil
 }
 
@@ -361,7 +369,9 @@ func summarizeSSH(events []sshEvent, now time.Time) (logins []shared.SSHLogin, f
 			}
 		}
 		total += f.Attempts
-		failed = append(failed, f)
+		if ip != "" {
+			failed = append(failed, f)
+		}
 	}
 	sort.Slice(failed, func(i, j int) bool {
 		if failed[i].Attempts != failed[j].Attempts {
@@ -489,6 +499,8 @@ type account struct {
 	locked     bool
 	rights     string
 	temporary  bool
+	groups     []string
+	full       bool // can become root for anything
 }
 
 func accounts() []account {
@@ -496,7 +508,12 @@ func accounts() []account {
 	shadow, _ := os.ReadFile("/etc/shadow")
 	group, _ := os.ReadFile("/etc/group")
 	list := parseAccounts(string(passwd), string(shadow), string(group), time.Now())
-	sudoers := sudoersUsers()
+	rules := sudoersText()
+	for i := range list {
+		a := &list[i]
+		a.full = a.uid == 0 || fullSudo(rules, a.name, a.groups, a.password)
+	}
+	sudoers := sudoersUsers(rules)
 	for i := range list {
 		if a := &list[i]; a.rights != "root" && sudoers[a.name] {
 			a.rights = "sudo"
@@ -522,10 +539,15 @@ func parseAccounts(passwd, shadow, group string, now time.Time) []account {
 	}
 	groups := map[string]string{} // user -> strongest right a group gives
 	gids := map[string]string{}
+	named, member := map[string]string{}, map[string][]string{} // gid -> group, user -> groups
 	for _, l := range strings.Split(group, "\n") {
 		f := strings.Split(l, ":")
 		if len(f) < 4 {
 			continue
+		}
+		named[f[2]] = f[0]
+		for _, u := range strings.Split(f[3], ",") {
+			member[u] = append(member[u], f[0])
 		}
 		right := map[string]string{"sudo": "sudo", "wheel": "sudo", "admin": "sudo", "docker": "docker"}[f[0]]
 		if right == "" {
@@ -554,7 +576,11 @@ func parseAccounts(passwd, shadow, group string, now time.Time) []account {
 			continue
 		}
 		a := account{name: f[0], home: f[5], uid: uid, gid: gid, password: secrets[f[0]].password, locked: secrets[f[0]].locked,
-			temporary: tempLoginNameRe.MatchString(f[0]) && f[4] == tempLoginMarker}
+			temporary: tempLoginNameRe.MatchString(f[0]) && f[4] == tempLoginMarker,
+			groups:    member[f[0]]}
+		if g := named[f[3]]; g != "" && !slices.Contains(a.groups, g) {
+			a.groups = append(slices.Clone(a.groups), g)
+		}
 		switch {
 		case uid == 0:
 			a.rights = "root"
@@ -570,19 +596,50 @@ func parseAccounts(passwd, shadow, group string, now time.Time) []account {
 	return out
 }
 
-// sudoersUsers finds accounts named in a sudoers file themselves.
-func sudoersUsers() map[string]bool {
+// sudoersText is what sudo reads. Like sudo it skips files in sudoers.d with a
+// dot in the name or a trailing "~".
+func sudoersText() string {
 	files, _ := filepath.Glob("/etc/sudoers.d/*")
-	out := map[string]bool{}
+	files = slices.DeleteFunc(files, func(f string) bool {
+		return strings.Contains(filepath.Base(f), ".") || strings.HasSuffix(f, "~")
+	})
+	var out strings.Builder
 	for _, f := range append(files, "/etc/sudoers") {
 		b, _ := os.ReadFile(f)
-		for _, l := range strings.Split(string(b), "\n") {
-			if f := strings.Fields(l); len(f) >= 2 && strings.Contains(l, "=") && f[0] != "Defaults" {
-				out[f[0]] = true
-			}
+		out.Write(b)
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+// sudoersUsers finds accounts named in a sudoers file themselves.
+func sudoersUsers(rules string) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range strings.Split(rules, "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && strings.Contains(l, "=") && f[0] != "Defaults" {
+			out[f[0]] = true
 		}
 	}
 	return out
+}
+
+var fullSudoRe = regexp.MustCompile(`^\s*(\S+)\s+ALL\s*=\s*(?:\(\s*(?:ALL|root)\s*(?::\s*ALL\s*)?\)\s*)?((?:(?:NOPASSWD|PASSWD|SETENV):\s*)*)ALL\s*$`)
+
+// fullSudo reports whether the account can become root for anything. Aliases,
+// lists of commands, and a password the account does not have count as no:
+// the guard that keeps a way in would rather refuse.
+func fullSudo(rules, name string, groups []string, password bool) bool {
+	for _, l := range strings.Split(rules, "\n") {
+		m := fullSudoRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		group, isGroup := strings.CutPrefix(m[1], "%")
+		if (m[1] == name || isGroup && slices.Contains(groups, group)) && (password || strings.Contains(m[2], "NOPASSWD")) {
+			return true
+		}
+	}
+	return false
 }
 
 // asUser runs a command with the account's own rights. Its home belongs to
@@ -719,7 +776,7 @@ func usersAndKeys() ([]shared.SystemUser, []shared.SSHKey) {
 // of gives sshd's settings for one account.
 func adminWayIn(list []person, of func(name string) sshdConfig) bool {
 	return slices.ContainsFunc(list, func(p person) bool {
-		if p.locked || p.temporary || (p.rights != "root" && p.rights != "sudo") {
+		if p.locked || p.temporary || !p.full {
 			return false
 		}
 		c := of(p.name)

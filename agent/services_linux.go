@@ -260,6 +260,10 @@ func (c *linuxCollector) SystemdAction(unit, action string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown systemd action %q", action)
 	}
+	// systemctl takes patterns: "*" would stop every unit at once.
+	if strings.HasPrefix(unit, "-") || strings.ContainsAny(unit, "*?[ ") {
+		return "", fmt.Errorf("%q is not the name of one unit", unit)
+	}
 	if state, ok := systemd.Action(unit, action); ok {
 		return state, nil
 	}

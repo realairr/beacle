@@ -175,9 +175,20 @@ func (s *Server) mcpCall(ctx context.Context, client string, t *mcpTool, args mc
 	// The work outlives a client that hangs up: a half-finished change with
 	// no log entry is the worst of both.
 	call := &mcpCallCtx{context.WithValue(context.WithoutCancel(ctx), mcpCtxKey{}, client), s, target, args}
+	var entry mcpEntry
+	if t.Write {
+		entry = mcpEntry{Time: time.Now().UTC(), ID: newID(), Client: client, Server: target.Name,
+			ServerID: target.ID, Tool: t.Name, Args: mcpDetail(t, args, 16<<10), State: "started"}
+		s.store.journal(entry)
+	}
 	out, err := t.Run(call)
 	if t.Write {
 		s.mcpLog(client, target, t, args, err == nil)
+		entry.Time, entry.Args, entry.State = time.Now().UTC(), "", "ok"
+		if err != nil {
+			entry.State = "failed"
+		}
+		s.store.journal(entry)
 	}
 	if len(out) > mcpOutputMax {
 		cut := out[:mcpOutputMax]
@@ -189,7 +200,20 @@ func (s *Server) mcpCall(ctx context.Context, client string, t *mcpTool, args mc
 	return out, err
 }
 
-func (s *Server) mcpLog(client string, target mcpTarget, t *mcpTool, args mcpArgs, ok bool) {
+// mcpEntry is one line of the AI journal.
+type mcpEntry struct {
+	Time     time.Time `json:"time"`
+	ID       string    `json:"id"` // the same on both lines of a call
+	Client   string    `json:"client"`
+	Server   string    `json:"server"`
+	ServerID string    `json:"server_id"`
+	Tool     string    `json:"tool"`
+	Args     string    `json:"args,omitempty"`
+	State    string    `json:"state"`
+}
+
+// mcpDetail is a call's arguments for a log, without the secret ones.
+func mcpDetail(t *mcpTool, args mcpArgs, max int) string {
 	var parts []string
 	for _, p := range t.Params {
 		v, given := args[p.Name]
@@ -201,9 +225,12 @@ func (s *Server) mcpLog(client string, target mcpTarget, t *mcpTool, args mcpArg
 		}
 		parts = append(parts, fmt.Sprintf("%s=%v", p.Name, v))
 	}
-	detail := strings.ToValidUTF8(string(truncate([]byte(strings.Join(parts, " ")), 1000)), "")
+	return strings.ToValidUTF8(string(truncate([]byte(strings.Join(parts, " ")), max)), "")
+}
+
+func (s *Server) mcpLog(client string, target mcpTarget, t *mcpTool, args mcpArgs, ok bool) {
 	a := s.store.AddAction(shared.ActionLog{VPSID: target.ID, VPSName: target.Name,
-		Action: t.Name, Detail: detail, Actor: client, OK: ok})
+		Action: t.Name, Detail: mcpDetail(t, args, 1000), Actor: client, OK: ok})
 	s.hub.Broadcast(shared.WSActionLog, a)
 }
 
@@ -268,7 +295,7 @@ func (c *mcpCallCtx) agent(method, rest string, query url.Values, body any) ([]b
 // mcpSegment is what may stand in an agent path: container ids and names,
 // unit names, cron and proxy ids. No slash, "%", "?" or "#", so an argument
 // cannot turn into another route.
-var mcpSegment = regexp.MustCompile(`^[A-Za-z0-9_@:.\\*-]{1,255}$`)
+var mcpSegment = regexp.MustCompile(`^[A-Za-z0-9_@:.\\-]{1,255}$`)
 
 func (c *mcpCallCtx) seg(k string) (string, error) {
 	v := c.args.str(k)
@@ -313,6 +340,43 @@ func get(rest string) func(c *mcpCallCtx) (string, error) {
 	return func(c *mcpCallCtx) (string, error) {
 		b, err := c.agent("GET", rest, nil, nil)
 		return filterJSON(b, c.args.str("filter")), err
+	}
+}
+
+// proxyStatus keeps passwords, their hashes and the config blocks that hold
+// them from an agent that may look at the proxy but not edit it.
+func proxyStatus(c *mcpCallCtx) (string, error) {
+	b, err := c.agent("GET", "proxy", nil, nil)
+	if err != nil || c.target.Access.allows(&mcpTool{Name: "edit_proxy_site", Write: true}) {
+		return string(b), err
+	}
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "", errors.New("the server's answer about the proxy cannot be read")
+	}
+	dropProxySecrets(v)
+	b, err = json.Marshal(v)
+	return string(b), err
+}
+
+var urlPassword = regexp.MustCompile(`//[^/@\s]+@`)
+
+func dropProxySecrets(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range []string{"raw_config", "basic_auth_hash", "headers", "extra"} {
+			delete(x, k)
+		}
+		for k, child := range x {
+			if s, ok := child.(string); ok {
+				x[k] = urlPassword.ReplaceAllString(s, "//")
+			}
+			dropProxySecrets(child)
+		}
+	case []any:
+		for _, child := range x {
+			dropProxySecrets(child)
+		}
 	}
 }
 
@@ -564,7 +628,7 @@ var mcpTools = []mcpTool{
 		return map[string]string{"name": a.str("name")}
 	})},
 
-	{Name: "proxy_status", Group: "proxy", Desc: "The reverse proxy, its sites and certificates.", Run: get("proxy")},
+	{Name: "proxy_status", Group: "proxy", Desc: "The reverse proxy, its sites and certificates. Without access to edit sites the config text and passwords are left out.", Run: proxyStatus},
 	{Name: "add_proxy_site", Group: "proxy", Write: true, Desc: "Publish a local service under a domain.", Params: []mcpParam{
 		{Name: "domain", Type: "string", Desc: "Domain", Required: true},
 		{Name: "upstream", Type: "string", Desc: "Where it goes, e.g. 127.0.0.1:3000", Required: true},
