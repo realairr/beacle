@@ -26,6 +26,8 @@
 
 - **Panel token** — the local panel API now answers only the Beacle app;
   other accounts and programs on the computer are refused.
+- **Go 1.26.12 and new SSH library** — the panel and the agent are built
+  without the known vulnerabilities the older versions had.
 
 ### Changed
 

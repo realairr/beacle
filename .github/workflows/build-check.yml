@@ -40,7 +40,7 @@ jobs:
       - name: Test shared, backend, agent (race detector)
         run: |
           for m in shared backend agent; do
-            (cd "$m" && go vet ./... && go test -race ./...)
+            (cd "$m" && go vet ./... && go test -race ./... && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...)
           done
 
   flutter:
