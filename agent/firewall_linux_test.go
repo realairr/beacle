@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,11 +62,26 @@ func TestBlockGoesInFrontOfAllows(t *testing.T) {
 		t.Errorf("position %d, want 3", at)
 	}
 	got := strings.Join(iptablesArgs(shared.FirewallRuleSpec{Port: "80", Proto: "tcp"}, false, 2), " ")
-	if got != "-I INPUT 2 ! -i lo -p tcp -m tcp --dport 80 -j DROP -m comment --comment beacle" {
+	if got != "-I INPUT 2 ! -i lo -p tcp -m tcp --dport 80 -m conntrack --ctstate NEW -j DROP -m comment --comment beacle" {
 		t.Error(got)
 	}
 	if r := parseIptablesLine("-A INPUT ! -i lo -p tcp -m tcp --dport 80 -j DROP", 1); r.Interface != "" || fwUnread(r.Raw) {
 		t.Errorf("our own block is misread: %+v", r)
+	}
+	// A source that holds this server's own address must not cut it off.
+	got = strings.Join(iptablesArgs(shared.FirewallRuleSpec{Port: "80", Proto: "tcp", Source: "0.0.0.0/0"}, false, 2), " ")
+	if !strings.Contains(got, "! -i lo -s 0.0.0.0/0") || fwUnread("-A INPUT "+strings.TrimPrefix(got, "-I INPUT 2 ")) {
+		t.Error(got)
+	}
+	// An allow goes in front of the final REJECT, or it would do nothing.
+	if at := iptablesAllowAt(rules, shared.FirewallRuleSpec{Port: "8080", Proto: "tcp"}); at != len(rules) {
+		t.Errorf("allow at %d, want %d", at, len(rules))
+	}
+	if at := iptablesAllowAt(own, shared.FirewallRuleSpec{Port: "8080", Proto: "tcp"}); at != 0 {
+		t.Errorf("allow at %d, want appended", at)
+	}
+	if c := sanitizeFWComment("don't open"); c != "dont open" {
+		t.Errorf("comment %q", c)
 	}
 	ufw := ufwCommands(shared.FirewallRuleSpec{Source: "203.0.113.7"}, false)
 	if len(ufw) != 3 || !strings.Contains(ufw[2], "prepend") {
@@ -90,6 +106,31 @@ func TestSSHSessionPortIsOurs(t *testing.T) {
 0      0          10.0.0.2:443    203.0.113.8:50067 users:(("caddy",pid=2,fd=4))`
 	if got := parseSSHSessionPorts(out); len(got) != 1 || got[0] != 2222 {
 		t.Errorf("got %v, want the port on this server", got)
+	}
+}
+
+func TestSSHPortsHoweverTheyAreSet(t *testing.T) {
+	got := parseSSHConfigPorts("Port=2201\nport \"2202\"\n ListenAddress 0.0.0.0:2203 # x\nListenAddress [::]:2204\nListenAddress 10.0.0.1\nListenAddress ::1\n#Port 1\n")
+	if fmt.Sprint(got) != "[2201 2202 2203 2204]" {
+		t.Errorf("config: %v", got)
+	}
+	live := parseSSHListeners(`LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=1,fd=3))
+LISTEN 0 128 127.0.0.1:6010 0.0.0.0:* users:(("sshd-session",pid=2,fd=4))
+LISTEN 0 128 *:443 *:* users:(("caddy",pid=3,fd=4))`)
+	if fmt.Sprint(live) != "[2222]" {
+		t.Errorf("listening: %v", live)
+	}
+	if got := parseSSHSessionPorts("0 0 10.0.0.2:2222 203.0.113.7:1 users:((\"sshd-session\",pid=1,fd=4))"); len(got) != 1 {
+		t.Errorf("sshd-session: %v", got)
+	}
+}
+
+func TestSourceWrittenAsIPv6(t *testing.T) {
+	for in, want := range map[string]string{"::ffff:10.0.0.2": "10.0.0.2", "::ffff:10.0.0.0/120": "10.0.0.0/24",
+		"::FFFF:a00:2": "10.0.0.2", "10.0.0.0/8": "10.0.0.0/8", "2001:db8::1": "2001:db8::1", "::ffff:10.0.0.2/64": "", "fe80::1%eth0": "", "x": ""} {
+		if got, err := unmapSource(in); got != want || (err == nil) != (want != "") {
+			t.Errorf("%s: %q %v", in, got, err)
+		}
 	}
 }
 

@@ -48,6 +48,9 @@ func TestPortReach(t *testing.T) {
 	custom, _ := parseIptablesRules("-P INPUT DROP\n-A INPUT -j my-rules")
 	chain := shared.FirewallStatus{Backend: "iptables", Enabled: true, Rules: custom, DefaultIncoming: "deny"}
 
+	ufwFour := out
+	ufwFour.Rules, _ = splitUfw(out.Rules)
+
 	any := []string{"0.0.0.0", "::"}
 	for _, c := range []struct {
 		name  string
@@ -76,7 +79,7 @@ func TestPortReach(t *testing.T) {
 		{"unreadable rule", ufw, 9999, "tcp", any, "unknown", "unknown", ""},
 		{"firewalld denies first", fwd, 80, "tcp", any, "nobody", "rule", ""},
 		{"unread conditions close nothing", odd, 80, "tcp", any, "internet", "default", ""},
-		{"outgoing and IPv6 blocks close nothing", out, 80, "tcp", any, "internet", "default", ""},
+		{"outgoing and IPv6 blocks close nothing", ufwFour, 80, "tcp", any, "internet", "default", ""},
 		{"a plain ufw block", blocked, 80, "tcp", any, "nobody", "rule", ""},
 		{"firewalld rules for something else", rich, 80, "tcp", any, "internet", "default", ""},
 		{"own chain", chain, 80, "tcp", any, "unknown", "unknown", ""},
@@ -86,6 +89,65 @@ func TestPortReach(t *testing.T) {
 		if p.Reach != c.reach || p.Why != c.why || p.Detail != c.det {
 			t.Errorf("%s: got %s/%s/%q, want %s/%s/%q", c.name, p.Reach, p.Why, p.Detail, c.reach, c.why, c.det)
 		}
+	}
+}
+
+// Rules that once were read as something they are not, each on port 80.
+func TestPortReachDoesNotGuess(t *testing.T) {
+	for _, c := range []struct{ rule, policy, reach string }{
+		{"! -p udp -j ACCEPT", "DROP", "unknown"},
+		{"-p tcp -m tcp ! --dport 22 -j ACCEPT", "DROP", "unknown"},
+		{"-p tcp -m multiport ! --dports 22,23 -j ACCEPT", "DROP", "unknown"},
+		{"-m conntrack ! --ctstate INVALID -j ACCEPT", "DROP", "unknown"},
+		{"-j LOGACCEPT", "DROP", "unknown"},
+		{"-j MARKET", "DROP", "unknown"},
+		{"-j DOCKER-mine", "DROP", "unknown"},
+		{"-j LOG_ok", "DROP", "unknown"},
+		{"-j LOG --log-prefix x", "DROP", "nobody"},
+		{`-p tcp -m tcp --dport 80 -m comment --comment "web -p udp --state ESTABLISHED" -j ACCEPT`, "DROP", "internet"},
+	} {
+		rules, def := parseIptablesRules("-P INPUT " + c.policy + "\n-A INPUT " + c.rule)
+		p := shared.NetPort{Port: 80, Protocol: "tcp", Addresses: []string{"0.0.0.0"}}
+		portReach(&p, shared.FirewallStatus{Backend: "iptables", Enabled: true, Rules: rules, DefaultIncoming: def})
+		if p.Reach != c.reach {
+			t.Errorf("%s: %s, want %s", c.rule, p.Reach, c.reach)
+		}
+	}
+	// A comment is not an outgoing rule.
+	p := shared.NetPort{Port: 80, Protocol: "tcp", Addresses: []string{"0.0.0.0"}}
+	portReach(&p, shared.FirewallStatus{Backend: "ufw", Enabled: true, DefaultIncoming: "deny", Rules: []shared.FirewallRule{
+		{Action: "allow", Port: "80", Proto: "tcp", Raw: "[ 1] 80/tcp    ALLOW IN    Anywhere    # no DENY FWD (v6)"}}})
+	if p.Reach != "internet" {
+		t.Errorf("comment: %s", p.Reach)
+	}
+}
+
+func TestIPv6IsAskedSeparately(t *testing.T) {
+	// Blocked for IPv4 only, with incoming allowed: IPv6 still gets in.
+	four, six := splitUfw([]shared.FirewallRule{
+		{Action: "deny", Port: "80", Proto: "tcp", Raw: "[ 1] 80/tcp    DENY IN    Anywhere"},
+		{Action: "allow", Source: "2001:db8::/32", Proto: "any", Raw: "[ 2] Anywhere    ALLOW IN    2001:db8::/32"}})
+	port := shared.NetPort{Port: 80, Protocol: "tcp", Addresses: []string{"::"}}
+	p, q := port, port
+	portReach(&p, shared.FirewallStatus{Backend: "ufw", Enabled: true, DefaultIncoming: "allow", Rules: four})
+	portReach(&q, shared.FirewallStatus{Backend: "ufw", Enabled: true, DefaultIncoming: "allow", Rules: six})
+	addIPv6(&p, q, true)
+	if p.Reach != "internet" || p.Why != "ipv6" {
+		t.Errorf("%+v", p)
+	}
+	outside := parseUfwOutside(`-P INPUT DROP
+-A INPUT -p tcp -m tcp --dport 18084 -j ACCEPT
+-A INPUT -j ufw-before-input
+-A INPUT -p tcp -m tcp --dport 9 -j ACCEPT`, `-A ufw-before-input -i lo -j ACCEPT
+-A ufw-before-input -p icmp -m icmp --icmp-type 8 -j ACCEPT
+-A ufw-before-input -p udp -m udp --sport 67 --dport 68 -j ACCEPT
+-A ufw-before-input -d 224.0.0.251/32 -p udp -m udp --dport 5353 -j ACCEPT
+-A ufw-before-input -p tcp -m tcp --dport 18085 -j ACCEPT`)
+	if len(outside) != 2 || outside[0].Port != "18084" || outside[1].Port != "18085" || outside[0].ID != "" {
+		t.Errorf("outside ufw: %+v", outside)
+	}
+	if ports := parseListeners(`tcp LISTEN 0 4096 *:18084 *:* users:(("app",pid=7,fd=3))`); !listensPublicV6(ports[0].Addresses) {
+		t.Errorf("a dual-stack socket: %+v", ports)
 	}
 }
 

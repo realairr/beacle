@@ -117,7 +117,10 @@ func ifCounter(name, what string) uint64 {
 	return mustParseUint(strings.TrimSpace(string(b)))
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnat    = netip.MustParsePrefix("100.64.0.0/10")
+	tailnet6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
 
 // publicAddr reports whether the internet can route to a.
 func publicAddr(a netip.Addr) bool {
@@ -186,7 +189,8 @@ func networkPorts(col Collector) ([]shared.NetPort, error) {
 	if slices.ContainsFunc(ports, func(p shared.NetPort) bool { return p.Process == "docker-proxy" }) {
 		containers = col.Docker().Containers
 	}
-	v6 := ipv6Hole(st)
+	four, six := families(st)
+	public := publicIPv6()
 	var chains []nftChain
 	if st.Backend == fwBackendNFT && fwErr == nil {
 		chains, fwErr = nftInput()
@@ -205,20 +209,23 @@ func networkPorts(col Collector) ([]shared.NetPort, error) {
 		}
 		if fwErr != nil {
 			st = shared.FirewallStatus{Backend: st.Backend, Enabled: true, Rules: []shared.FirewallRule{{Action: "other", Raw: fwErr.Error()}}}
+			four, six = st, nil
 		}
 		if chains != nil {
 			four, six := *p, *p
 			nftReach(&four, chains, false)
 			nftReach(&six, chains, true)
 			*p = four
-			if four.Reach != "internet" && four.Reach != "server" && six.Reach == "internet" && publicIPv6() && listensPublicV6(p.Addresses) {
+			if four.Reach != "internet" && four.Reach != "server" && six.Reach == "internet" && public && listensPublicV6(p.Addresses) {
 				p.Reach, p.Why, p.Detail = "internet", "ipv6", ""
 			}
 			continue
 		}
-		portReach(p, st)
-		if v6 && p.Reach != "internet" && p.Reach != "server" && listensPublicV6(p.Addresses) {
-			p.Reach, p.Why, p.Detail = "internet", "ipv6", ""
+		v6 := *p
+		portReach(p, four)
+		if six != nil && p.Reach != "server" && listensPublicV6(p.Addresses) {
+			portReach(&v6, *six)
+			addIPv6(p, v6, public)
 		}
 	}
 	return ports, nil
@@ -237,6 +244,9 @@ func parseListeners(out string) []shared.NetPort {
 		addr, port := splitListenAddr(f[4])
 		if port == 0 {
 			continue
+		}
+		if strings.HasPrefix(f[4], "*:") {
+			addr = "::" // one socket for both IPv4 and IPv6
 		}
 		addr, _, _ = strings.Cut(addr, "%")
 		pid, name := parseSSUsers(strings.Join(f[6:], " "))
@@ -328,7 +338,22 @@ var (
 	richReadRe     = regexp.MustCompile(`^rule( family="ipv[46]")?( source address="[^"]*")?( port port="[^"]*" protocol="[^"]*")?( log( [a-z-]+="[^"]*")*)?( audit)? (accept|drop|reject( type="[^"]*")?)$`)
 	ufwOutRe       = regexp.MustCompile(`\s(ALLOW|DENY|REJECT|LIMIT) (OUT|FWD)\s`)
 	fwStateRe      = regexp.MustCompile(` --(ct)?state \S+`)
+	iptCommentRe   = regexp.MustCompile(` -m comment --comment ("(?:\\.|[^"\\])*"|\S+)`)
+	ufwCommentRe   = regexp.MustCompile(`\s+#.*$`)
+	fwTargetRe     = regexp.MustCompile(` -[jg] (\S+)`)
+	fwKnownRe      = regexp.MustCompile(`^(ts-.*|f2b-.*|DOCKER(-(USER|FORWARD|BRIDGE|CT|INTERNAL|ISOLATION-STAGE-[12]))?|LIBVIRT_.*|LOG|NFLOG|CONNMARK|MARK)$`)
 )
+
+// fwBare is a rule without its comment, whose text could pass for the rule's.
+func fwBare(raw string) string {
+	switch {
+	case strings.HasPrefix(raw, "-A "):
+		return iptCommentRe.ReplaceAllString(raw, "")
+	case strings.HasPrefix(raw, "["):
+		return ufwCommentRe.ReplaceAllString(raw, "")
+	}
+	return raw
+}
 
 // fwUnread: the rule holds conditions that are not in its fields.
 func fwUnread(raw string) bool {
@@ -396,15 +421,17 @@ func portReach(p *shared.NetPort, st shared.FirewallStatus) {
 	for _, r := range rules {
 		// Outgoing rules say nothing about who gets in, and a block for IPv6
 		// alone leaves IPv4 open.
-		v6Deny := r.Action == "deny" && (strings.Contains(r.Raw, "(v6)") || strings.Contains(r.Raw, `family="ipv6"`))
-		if ufwOutRe.MatchString(r.Raw) || v6Deny || r.Interface == "lo" || (r.Proto != "any" && r.Proto != "" && r.Proto != p.Protocol && r.Proto != "all") {
+		bare := fwBare(r.Raw)
+		v6Deny := r.Action == "deny" && st.Backend == fwBackendFirewalld && strings.Contains(bare, `family="ipv6"`)
+		if ufwOutRe.MatchString(bare) || v6Deny || r.Interface == "lo" || (r.Proto != "any" && r.Proto != "" && r.Proto != p.Protocol && r.Proto != "all") {
 			continue
 		}
 		readable := plainPortRe.MatchString(r.Port)
 		if readable && !fwPortCovers(r.Port, p.Port) {
 			continue
 		}
-		if m := fwStateRe.FindString(" " + r.Raw); m != "" && !strings.Contains(m, "NEW") {
+		if m := fwStateRe.FindString(" " + bare); m != "" && !strings.Contains(m, "NEW") &&
+			!strings.Contains(bare, "! --ctstate") && !strings.Contains(bare, "! --state") {
 			continue // answers to connections made from here
 		}
 		conditional := !readable || fwUnread(r.Raw)
@@ -440,12 +467,8 @@ func portReach(p *shared.NetPort, st shared.FirewallStatus) {
 // knownChain: chains of programs that only block, or only let in their own
 // traffic, and so do not open a port.
 func knownChain(raw string) bool {
-	for _, c := range []string{"-j ts-", "-j f2b-", "-j DOCKER", "-j LIBVIRT_", "-j LOG", "-j NFLOG", "-j CONNMARK", "-j MARK", nftNoVerdict} {
-		if strings.Contains(raw, c) {
-			return true
-		}
-	}
-	return false
+	m := fwTargetRe.FindStringSubmatch(fwBare(raw))
+	return m != nil && fwKnownRe.MatchString(m[1]) || strings.Contains(raw, nftNoVerdict)
 }
 
 // nftReach puts together what the chains say: each of them has to let a
@@ -486,17 +509,92 @@ func listensPublicV6(addrs []string) bool {
 	return false
 }
 
-// ipv6Hole: iptables rules are IPv4 only. With a public IPv6 address and an
-// ip6tables that filters nothing, a "closed" port is open over IPv6.
-func ipv6Hole(st shared.FirewallStatus) bool {
-	if st.Backend != fwBackendIptables {
-		return false
+// families splits what a firewall says into its IPv4 and its IPv6 half. six is
+// nil when the firewall's rules count for both.
+func families(st shared.FirewallStatus) (four shared.FirewallStatus, six *shared.FirewallStatus) {
+	switch st.Backend {
+	case fwBackendIptables:
+		other := ip6Status()
+		return st, &other
+	case fwBackendUFW:
+		four, other := st, st
+		four.Rules, other.Rules = ufwOutside("iptables", "ufw"), ufwOutside("ip6tables", "ufw6")
+		own4, own6 := splitUfw(st.Rules)
+		four.Rules, other.Rules = append(four.Rules, own4...), append(other.Rules, own6...)
+		return four, &other
 	}
-	if !publicIPv6() {
-		return false
+	return st, nil
+}
+
+// splitUfw sorts ufw's numbered rules by the address family each is for.
+func splitUfw(rules []shared.FirewallRule) (four, six []shared.FirewallRule) {
+	for _, r := range rules {
+		if strings.Contains(fwBare(r.Raw), "(v6)") || strings.Contains(r.Source, ":") {
+			six = append(six, r)
+		} else {
+			four = append(four, r)
+		}
 	}
+	return four, six
+}
+
+// ip6Status is the IPv6 side of an iptables firewall. Without an ip6tables
+// that can be asked, nothing is taken to filter.
+func ip6Status() shared.FirewallStatus {
 	out, err := runCmd(5*time.Second, "ip6tables", "-S", "INPUT")
-	return err == nil && !iptablesFilters(out)
+	if err != nil {
+		return shared.FirewallStatus{}
+	}
+	st := shared.FirewallStatus{Backend: fwBackendIptables, Enabled: true}
+	st.Rules, st.DefaultIncoming = parseIptablesRules(out)
+	return st
+}
+
+// ufwOutside lists what lets traffic in before ufw's own rules are asked:
+// accepts put into INPUT by hand, and ports opened in before.rules. ufw's own
+// defaults there are for DHCP and for discovery over multicast.
+func ufwOutside(bin, prefix string) []shared.FirewallRule {
+	input, _ := runCmd(5*time.Second, bin, "-S", "INPUT")
+	before, _ := runCmd(5*time.Second, bin, "-S", prefix+"-before-input")
+	return parseUfwOutside(input, before)
+}
+
+func parseUfwOutside(input, before string) []shared.FirewallRule {
+	var out []shared.FirewallRule
+	for _, l := range strings.Split(input, "\n") {
+		if strings.Contains(l, "-j ufw") {
+			break
+		}
+		if strings.HasPrefix(l, "-A INPUT ") && strings.Contains(l, " -j ACCEPT") && !iptablesOwnRe.MatchString(l) {
+			out = append(out, parseIptablesLine(l, 0))
+		}
+	}
+	for _, l := range strings.Split(before, "\n") {
+		if strings.Contains(l, " -j ACCEPT") && strings.Contains(l, " --dport") && !strings.Contains(l, " --sport ") &&
+			!strings.Contains(l, " -d 224.") && !strings.Contains(l, " -d 239.") && !strings.Contains(l, " -d ff02:") {
+			out = append(out, parseIptablesLine(l, 0))
+		}
+	}
+	for i := range out {
+		out[i].ID = "" // not ufw's to number or delete
+	}
+	return out
+}
+
+// addIPv6 opens up a port's answer by what IPv6 lets through. Without a public
+// IPv6 address only the local networks can use it.
+func addIPv6(p *shared.NetPort, six shared.NetPort, public bool) {
+	switch {
+	case p.Reach == "internet":
+	case public && six.Reach == "internet":
+		p.Reach, p.Why, p.Detail = "internet", "ipv6", ""
+	case public && six.Reach == "unknown":
+		p.Reach, p.Why, p.Detail = "unknown", "unknown", ""
+	case six.Reach == "some" && p.Reach == "nobody":
+		p.Reach, p.Why, p.Detail = six.Reach, six.Why, six.Detail
+	case six.Reach == "some" && p.Reach == "some" && p.Detail != six.Detail:
+		p.Detail += ", " + six.Detail
+	}
 }
 
 func publicIPv6() bool {
@@ -565,15 +663,15 @@ func parseConnections(out string, ours map[int]bool, sshPorts []int) []shared.Ne
 // guardAddress refuses to block an address that someone administering this
 // server is using, or a range that holds one.
 func guardAddress(source string) error {
+	source, err := unmapSource(source)
+	if err != nil {
+		return err
+	}
 	p, err := netip.ParsePrefix(source)
 	if err != nil {
-		a, err := netip.ParseAddr(source)
-		if err != nil {
-			return fmt.Errorf("%q is not an address", source)
-		}
+		a := netip.MustParseAddr(source)
 		p = netip.PrefixFrom(a, a.BitLen())
 	}
-	p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits())
 	conns, err := networkConnections()
 	if err != nil {
 		return err
@@ -592,7 +690,7 @@ func guardAddress(source string) error {
 			return fmt.Errorf("%s is this server's own address", a.Addr())
 		}
 	}
-	if p.Addr().IsLoopback() || cgnat.Overlaps(p) {
+	if p.Addr().IsLoopback() || cgnat.Overlaps(p) || tailnet6.Overlaps(p) {
 		return fmt.Errorf("%s is a Tailscale or local address; Beacle itself may come in that way", source)
 	}
 	return nil

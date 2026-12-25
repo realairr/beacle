@@ -38,6 +38,12 @@
   list. A hand-written script with `DO`, `UPDATE` or `SELECT` is refused. A
   backup swapped together with its description is refused, and unusual
   database names or a fake socket in `/tmp` can no longer mislead the agent.
+- **Firewall** — the SSH guard finds the port from what SSH listens on, and an
+  address written as `::ffff:…` no longer gets past the guard. A block warns
+  when it cannot close the port: the firewall is off, a rule outside ufw or
+  Docker lets traffic in first, or IPv6 stays open. On iptables an allow goes
+  in front of the final reject, and a block stops new connections only. Network
+  reads IPv4 and IPv6 apart and says "unknown" where it cannot read a rule.
 - **Go 1.26.12 and new SSH library** — the panel and the agent are built
   without the known vulnerabilities the older versions had.
 

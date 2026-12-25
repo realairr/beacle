@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -179,7 +180,8 @@ func fwPortCovers(expr string, p int) bool {
 
 func sanitizeFWComment(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
+		// ufw refuses a comment with an apostrophe, halfway through a block.
+		if r == '\n' || r == '\r' || r == '\'' {
 			return -1
 		}
 		return r
@@ -188,6 +190,22 @@ func sanitizeFWComment(s string) string {
 		s = s[:64]
 	}
 	return s
+}
+
+// unmapSource writes an IPv4 address given as IPv6 (::ffff:…) as IPv4, so the
+// guard and the firewall see the same address.
+func unmapSource(s string) (string, error) {
+	if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
+		return a.Unmap().String(), nil
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil || (p.Addr().Is4In6() && p.Bits() < 96) {
+		return "", fmt.Errorf("bad source %q: not an IP or CIDR", s)
+	}
+	if p.Addr().Is4In6() {
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	return p.String(), nil
 }
 
 func validateFWSpec(spec shared.FirewallRuleSpec) (shared.FirewallRuleSpec, error) {
@@ -203,11 +221,11 @@ func validateFWSpec(spec shared.FirewallRuleSpec) (shared.FirewallRuleSpec, erro
 		return spec, fmt.Errorf("proto must be tcp or udp")
 	}
 	if spec.Source != "" {
-		if net.ParseIP(spec.Source) == nil {
-			if _, _, err := net.ParseCIDR(spec.Source); err != nil {
-				return spec, fmt.Errorf("bad source %q: not an IP or CIDR", spec.Source)
-			}
+		source, err := unmapSource(spec.Source)
+		if err != nil {
+			return spec, err
 		}
+		spec.Source = source
 	}
 	if spec.Port == "" {
 		// A port-less rule is a whole-IP verdict — meaningful only as a
@@ -239,6 +257,9 @@ func sshdPorts() []int {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 && strings.EqualFold(fields[0], "Include") {
 				for _, pat := range fields[1:] {
+					if !filepath.IsAbs(pat) {
+						pat = "/etc/ssh/" + pat
+					}
 					matches, _ := filepath.Glob(pat)
 					files = append(files, matches...)
 				}
@@ -250,15 +271,23 @@ func sshdPorts() []int {
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if i := strings.Index(line, "#"); i >= 0 {
-				line = line[:i]
-			}
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && strings.EqualFold(fields[0], "Port") {
-				for _, v := range fields[1:] {
-					if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
-						set[n] = true
+		for _, p := range parseSSHConfigPorts(string(raw)) {
+			set[p] = true
+		}
+	}
+	// What is being listened on counts too, however it was set up.
+	if raw, err := exec.Command("ss", "-tlnpH").Output(); err == nil {
+		for _, p := range parseSSHListeners(string(raw)) {
+			set[p] = true
+		}
+	}
+	// With socket activation systemd holds the port, under its own name.
+	for _, unit := range []string{"ssh.socket", "sshd.socket"} {
+		if out, err := runCmd(5*time.Second, "systemctl", "show", "-p", "Listen", "--value", unit); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				if f := strings.Fields(line); len(f) == 2 && f[1] == "(Stream)" {
+					if _, p := splitListenAddr(f[0]); p > 0 {
+						set[p] = true
 					}
 				}
 			}
@@ -270,6 +299,52 @@ func sshdPorts() []int {
 	}
 	sort.Ints(out)
 	return out
+}
+
+// parseSSHConfigPorts reads "Port N" and "ListenAddress host:N" lines.
+func parseSSHConfigPorts(config string) []int {
+	var out []int
+	for _, line := range strings.Split(config, "\n") {
+		if i := strings.Index(line, "#"); i >= 0 {
+			line = line[:i]
+		}
+		fields := strings.Fields(strings.NewReplacer("=", " ", `"`, "").Replace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		values := fields[1:]
+		if strings.EqualFold(fields[0], "ListenAddress") {
+			_, port, err := net.SplitHostPort(fields[1])
+			if err != nil {
+				continue
+			}
+			values = []string{port}
+		} else if !strings.EqualFold(fields[0], "Port") {
+			continue
+		}
+		for _, v := range values {
+			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+// parseSSHListeners reads `ss -tlnpH`. Loopback ones are X11 and forwards.
+func parseSSHListeners(out string) []int {
+	var ports []int
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 6 || !strings.Contains(line, `"sshd`) {
+			continue
+		}
+		addr, port := splitListenAddr(f[3])
+		if ip, err := netip.ParseAddr(addr); port > 0 && (err != nil || !ip.IsLoopback()) {
+			ports = append(ports, port)
+		}
+	}
+	return ports
 }
 
 // sshdSessionPorts finds the local ports of live sshd connections — the
@@ -285,7 +360,8 @@ func sshdSessionPorts() []int {
 func parseSSHSessionPorts(out string) []int {
 	set := map[int]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		if !strings.Contains(line, `"sshd"`) && !strings.Contains(line, "sshd,") {
+		// OpenSSH 9.8 and later call the process of a session sshd-session.
+		if !strings.Contains(line, `"sshd`) {
 			continue
 		}
 		fields := strings.Fields(line)
@@ -572,8 +648,13 @@ func ufwCommands(spec shared.FirewallRuleSpec, allow bool) []string {
 }
 
 func ufwRun(spec shared.FirewallRuleSpec, allow bool) error {
-	for _, args := range ufwArgs(spec, allow) {
+	all := ufwArgs(spec, allow)
+	for i, args := range all {
 		if out, err := runCmd(30*time.Second, "ufw", args...); err != nil {
+			if !allow && i == len(all)-1 {
+				// Put a block back where the allow was, rather than leave neither.
+				_, _ = runCmd(30*time.Second, "ufw", all[0]...)
+			}
 			return fmt.Errorf("ufw %s: %s", args[0], firstLine(out))
 		}
 	}
@@ -839,27 +920,33 @@ func parseIptablesRules(out string) (rules []shared.FirewallRule, defaultIncomin
 
 func parseIptablesLine(line string, id int) shared.FirewallRule {
 	r := shared.FirewallRule{ID: strconv.Itoa(id), Proto: "any", Raw: line}
-	fields := strings.Fields(line)
+	// A comment's text is not part of the rule.
+	if m := iptCommentRe.FindStringSubmatch(line); m != nil {
+		r.Comment = strings.Trim(m[1], `"'`)
+	}
+	fields := strings.Fields(iptCommentRe.ReplaceAllString(line, ""))
 	for i := 2; i < len(fields); i++ {
+		// "! -p udp" says what the rule is not about. It is left unread.
+		negated := fields[i-1] == "!"
 		switch fields[i] {
 		case "-p":
-			if i+1 < len(fields) {
+			if i+1 < len(fields) && !negated {
 				r.Proto = strings.ToLower(fields[i+1])
 				i++
 			}
 		case "-s":
-			if i+1 < len(fields) {
+			if i+1 < len(fields) && !negated {
 				r.Source = fields[i+1]
 				i++
 			}
 		case "-i":
 			// "! -i lo" is every interface but that one, not that one.
-			if i+1 < len(fields) && fields[i-1] != "!" {
+			if i+1 < len(fields) && !negated {
 				r.Interface = fields[i+1]
 				i++
 			}
 		case "--dport", "--dports":
-			if i+1 < len(fields) {
+			if i+1 < len(fields) && !negated {
 				r.Port = fields[i+1]
 				i++
 			}
@@ -873,11 +960,6 @@ func parseIptablesLine(line string, id int) shared.FirewallRule {
 				default:
 					r.Action = "other"
 				}
-				i++
-			}
-		case "--comment":
-			if i+1 < len(fields) {
-				r.Comment = strings.Trim(fields[i+1], `"'`)
 				i++
 			}
 		}
@@ -902,14 +984,41 @@ func iptablesDenyAt(rules []shared.FirewallRule) int {
 	return at + 1
 }
 
-// iptablesArgs appends an allow, and inserts a block at denyAt.
-func iptablesArgs(spec shared.FirewallRuleSpec, allow bool, denyAt int) []string {
+// iptablesAllowAt is where an allow has to go to do anything: in front of the
+// first block of everyone that could catch the same traffic. 0 appends.
+func iptablesAllowAt(rules []shared.FirewallRule, spec shared.FirewallRuleSpec) int {
+	lo, hi, _, _ := parseFWPort(spec.Port)
+	for i, r := range rules {
+		if r.Action == "deny" && r.Source == "" && (r.Proto == "any" || r.Proto == "all" || r.Proto == spec.Proto) &&
+			(fwPortCovers(r.Port, lo) || fwPortCovers(r.Port, hi)) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// coversLoopback: a block for these sources would also catch this server
+// talking to itself.
+func coversLoopback(source string) bool {
+	if source == "" {
+		return true
+	}
+	p, err := netip.ParsePrefix(source)
+	return err == nil && (p.Contains(netip.AddrFrom4([4]byte{127, 0, 0, 1})) || p.Contains(netip.IPv6Loopback()))
+}
+
+// iptablesArgs inserts a rule at position at, or appends it when that is 0. A
+// block stops new connections only: the answers to the server's own requests
+// come in through the same chain.
+func iptablesArgs(spec shared.FirewallRuleSpec, allow bool, at int) []string {
 	target := "ACCEPT"
 	args := []string{"-A", "INPUT"}
+	if at > 0 {
+		args = []string{"-I", "INPUT", strconv.Itoa(at)}
+	}
 	if !allow {
 		target = "DROP"
-		args = []string{"-I", "INPUT", strconv.Itoa(denyAt)}
-		if spec.Source == "" {
+		if coversLoopback(spec.Source) {
 			// A proxy on this server still has to reach the port.
 			args = append(args, "!", "-i", "lo")
 		}
@@ -921,6 +1030,9 @@ func iptablesArgs(spec shared.FirewallRuleSpec, allow bool, denyAt int) []string
 		args = append(args, "-p", spec.Proto, "-m", spec.Proto, "--dport",
 			strings.ReplaceAll(spec.Port, "-", ":"))
 	}
+	if !allow {
+		args = append(args, "-m", "conntrack", "--ctstate", "NEW")
+	}
 	comment := spec.Comment
 	if comment == "" {
 		comment = "beacle"
@@ -928,16 +1040,16 @@ func iptablesArgs(spec shared.FirewallRuleSpec, allow bool, denyAt int) []string
 	return append(args, "-j", target, "-m", "comment", "--comment", comment)
 }
 
-// iptablesCommand reads the chain first, for where a block has to go.
+// iptablesCommand reads the chain first, for where the rule has to go.
 func iptablesCommand(spec shared.FirewallRuleSpec, allow bool) ([]string, error) {
-	at := 0
-	if !allow {
-		out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
-		if err != nil {
-			return nil, fmt.Errorf("iptables: %v", err)
-		}
-		rules, _ := parseIptablesRules(out)
-		at = iptablesDenyAt(rules)
+	out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
+	if err != nil {
+		return nil, fmt.Errorf("iptables: %v", err)
+	}
+	rules, _ := parseIptablesRules(out)
+	at := iptablesDenyAt(rules)
+	if allow {
+		at = iptablesAllowAt(rules, spec)
 	}
 	return iptablesArgs(spec, allow, at), nil
 }
@@ -953,6 +1065,10 @@ func iptablesRun(spec shared.FirewallRuleSpec, allow bool) error {
 	args, err := iptablesCommand(spec, allow)
 	if err != nil {
 		return err
+	}
+	if !allow && args[0] == "-I" {
+		// The same block further down is moved, not doubled.
+		_, _ = runCmd(30*time.Second, "iptables", append([]string{"-D", "INPUT"}, args[3:]...)...)
 	}
 	out, err := runCmd(30*time.Second, "iptables", args...)
 	if err != nil {
@@ -1236,6 +1352,48 @@ func firstLine(s string) string {
 	return s
 }
 
+func joinNotes(first string, more []string) string {
+	if first != "" {
+		more = append([]string{first}, more...)
+	}
+	return strings.Join(more, "; ")
+}
+
+// denyNotes says when a block would be accepted and still close nothing.
+func (c *linuxCollector) denyNotes(backend string, spec shared.FirewallRuleSpec) []string {
+	var notes []string
+	if (backend == fwBackendUFW || backend == fwBackendFirewalld) && !firewallActive(backend) {
+		notes = append(notes, "the firewall is switched off, so this block does nothing until it is turned on")
+	}
+	if spec.Port == "" || spec.Source != "" {
+		return notes
+	}
+	lo, _, _, _ := parseFWPort(spec.Port)
+	switch backend {
+	case fwBackendUFW:
+		for _, r := range append(ufwOutside("iptables", "ufw"), ufwOutside("ip6tables", "ufw6")...) {
+			if (r.Proto == "any" || r.Proto == spec.Proto) && fwPortCovers(r.Port, lo) {
+				notes = append(notes, "a rule outside ufw lets this in before ufw is asked, so the block may do nothing: "+r.Raw)
+				break
+			}
+		}
+	case fwBackendIptables:
+		if publicIPv6() {
+			six := shared.NetPort{Port: lo, Protocol: spec.Proto, Addresses: []string{"::"}}
+			portReach(&six, ip6Status())
+			if six.Reach != "nobody" {
+				notes = append(notes, "this closes IPv4 only: IPv6 stays open until ip6tables blocks it too")
+			}
+		}
+	}
+	if ports, err := c.Ports(); err == nil && slices.ContainsFunc(ports, func(p shared.PortInfo) bool {
+		return p.ProcessName == "docker-proxy" && p.Protocol == spec.Proto && fwPortCovers(spec.Port, p.Port)
+	}) {
+		notes = append(notes, "Docker publishes this port ahead of the firewall, so this does not close it")
+	}
+	return notes
+}
+
 func (c *linuxCollector) FirewallDryRun(req shared.FirewallDryRunRequest) (shared.FirewallDryRun, error) {
 	var out shared.FirewallDryRun
 	backend := detectFirewall()
@@ -1273,7 +1431,7 @@ func (c *linuxCollector) FirewallDryRun(req shared.FirewallDryRunRequest) (share
 		if err != nil {
 			return out, err
 		}
-		out.Warning = warning
+		out.Warning = joinNotes(warning, c.denyNotes(backend, spec))
 	}
 	switch backend {
 	case fwBackendUFW:
@@ -1407,7 +1565,8 @@ func (c *linuxCollector) FirewallDeny(spec shared.FirewallRuleSpec) (shared.Fire
 	}
 	fwMu.Lock()
 	defer fwMu.Unlock()
-	switch detectFirewall() {
+	backend := detectFirewall()
+	switch backend {
 	case fwBackendUFW:
 		err = ufwRun(spec, false)
 	case fwBackendFirewalld:
@@ -1421,7 +1580,7 @@ func (c *linuxCollector) FirewallDeny(spec shared.FirewallRuleSpec) (shared.Fire
 		return res, err
 	}
 	res.OK = true
-	res.Warning = warning
+	res.Warning = joinNotes(warning, c.denyNotes(backend, spec))
 	return res, nil
 }
 
