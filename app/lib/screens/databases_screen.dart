@@ -430,10 +430,10 @@ class _DatabasesScreenState extends State<DatabasesScreen> {
           const SizedBox(height: 6),
           for (final (i, t) in steps.indexed)
             Padding(padding: const EdgeInsets.only(bottom: 4), child: Text('${i + 1}.  $t', style: cellText)),
-          if (!listed)
-            Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(l.t('dbTrustFile'), style: TextStyle(fontSize: 12, color: BeacleColors.warn))),
+          // Beacle's own backups too: they hold functions the apps wrote.
+          Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(l.t('dbTrustFile'), style: TextStyle(fontSize: 12, color: BeacleColors.warn))),
           const SizedBox(height: 12),
           Text(replace ? l.f('dbTypeToConfirm', {'name': db}) : l.t('dbNewDbName'), style: dimText),
           const SizedBox(height: 6),
