@@ -79,6 +79,17 @@ func TestCheckDBFile(t *testing.T) {
 		"set_config":  pgHead + "SELECT set_config('standard_conforming_strings', 'off', false);\n" + pgTail,
 		"copy out":    pgHead + "COPY (SELECT i FROM stdin) TO STDOUT;\n\\! id\n\\.\n" + pgTail,
 		"open text":   pgHead + "SELECT 'abc\n" + pgTail,
+		"do block":    pgHead + "DO $$ BEGIN PERFORM 1; END $$;\n" + pgTail,
+		"copy file":   pgHead + "COPY t TO '/tmp/x';\n" + pgTail,
+		"query":       pgHead + "SELECT pg_read_file('/etc/passwd');\n" + pgTail,
+		"pg account":  pgHead + "CREATE ROLE x SUPERUSER;\n" + pgTail,
+		"after func":  pgHead + "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n SELECT 1;\nEND;\nDO $$ $$;\n" + pgTail,
+		"call":        "CALL p();\n",
+		"out file":    "SELECT 1 INTO OUTFILE '/tmp/x';\n",
+		"from select": "INSERT INTO t (a) SELECT load_file('/etc/passwd');\n",
+		"gtid":        "-- MySQL dump\nSET @@GLOBAL.GTID_PURGED='x';\n-- Dump completed\n",
+		"set list":    "SET @a = 1, GLOBAL general_log = 1;\n",
+		"prepared":    "SET @q = 'DROP DATABASE x';\nPREPARE s FROM @q;\n",
 	} {
 		if _, err := checkText(t, "x.sql", shared.DBMySQL, text, false); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -99,6 +110,25 @@ func TestCheckDBFile(t *testing.T) {
 			t.Errorf("%s: %v", kind, err)
 		} else if got := strings.Join(append(f.roles, f.dbs...), " "); got != "shop" || f.raw != int64(len(text)) {
 			t.Errorf("%s: names %q, size %d", kind, got, f.raw)
+		}
+	}
+	for kind, text := range map[string]string{
+		shared.DBPostgres: pgHead + "CREATE FUNCTION public.f() RETURNS integer\n    LANGUAGE sql\n    BEGIN ATOMIC\n SELECT 1;\n SELECT CASE WHEN true THEN 2 END AS \"case\";\nEND;\n" +
+			"CREATE RULE r AS\n    ON INSERT TO public.t DO ( INSERT INTO public.a VALUES (1);\n DELETE FROM public.b;\n);\n" +
+			"CREATE USER MAPPING FOR u SERVER s;\nSELECT pg_catalog.setval('public.s', 4, true);\nSELECT pg_catalog.lo_create('1');\nBEGIN;\nCOMMIT;\n" +
+			"SELECT * FROM pg_catalog.pg_restore_relation_stats('version', 1);\n" + pgTail,
+		shared.DBMySQL: "-- MySQL dump\nSET @saved_cs_client = @@character_set_client;\nSET @@SESSION.SQL_LOG_BIN= 0;\nDROP TABLE IF EXISTS `with`;\n" +
+			"LOCK TABLES `with` WRITE;\nINSERT INTO `with` VALUES ('SET GLOBAL x=1');\nINSERT INTO `my-select` (`a`) VALUES (1);\nSET @a = ', GLOBAL x = 1';\nUNLOCK TABLES;\n" +
+			"SELECT SETVAL(`seq`, 2, 0);\nDO SETVAL(`seq`, 1001, 0);\n-- Dump completed\n",
+	} {
+		if _, err := checkText(t, "dumped.sql", kind, text, false); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+	// Another database named in a list, which the restore then refuses.
+	for _, text := range []string{"DROP TABLE a, mysql.user;\n", "RENAME TABLE a TO b, c TO mysql.d;\n"} {
+		if f, err := checkText(t, "x.sql", shared.DBMySQL, text, false); err != nil || strings.Join(f.dbs, " ") != "mysql" {
+			t.Errorf("%q: %v", text, err)
 		}
 	}
 	if f, err := checkText(t, "plain.sql", shared.DBPostgres, "CREATE TABLE a(b int);\n", false); err != nil || f.kind != "" {

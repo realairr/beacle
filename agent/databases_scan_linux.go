@@ -18,8 +18,10 @@ import (
 // sqlScan walks through an SQL file the way psql and mysql split it, so a line
 // inside a text, a comment or a function body is not taken for a command.
 //
-// It catches files made for something else than one database, and commands for
-// the client program. It is no sandbox: a restore runs as the database
+// It takes the kinds of statements pg_dump and mysqldump write, and catches
+// files made for something else than one database and commands for the client
+// program. It is no sandbox, what a trigger or function in the file does is
+// not looked at: a restore runs as the database
 // administrator, and SQL can do whatever that account can.
 type sqlScan struct {
 	br *bufio.Reader
@@ -31,6 +33,8 @@ type sqlScan struct {
 	noEscape bool // MySQL's NO_BACKSLASH_ESCAPES
 	escaped  bool // the last string was E'', which goes on after a newline
 	newline  bool
+	depth    int  // PostgreSQL: open parentheses, where ";" ends nothing
+	atomic   bool // inside a BEGIN ATOMIC function body
 
 	complete bool // the closing line of a dump was there
 	roles    map[string]bool
@@ -60,6 +64,25 @@ var (
 	pgReading  = regexp.MustCompile(`(?is)^(?:SET\s+NAMES\b|(?:SET|RESET|SELECT)\b.*(?:standard_conforming_strings|client_encoding))`)
 	pgHarmless = regexp.MustCompile(`(?i)^SET\s+(?:standard_conforming_strings\s*(?:=|TO)\s*'?on'?|client_encoding\s*(?:=|TO)\s*'?(?:UTF-?8|UNICODE|SQL_ASCII|LATIN-?\d+|ISO[-_]?8859[-_]\d+|WIN(?:866|874|125\d)|KOI8[-_]?[RU]?|EUC[-_]\w+)'?)$`)
 	pgWholeDB  = regexp.MustCompile(`(?i)^(?:CREATE|DROP|ALTER)\s+DATABASE\b`)
+
+	// What pg_dump writes. Anything else was put there by hand.
+	pgDumped = regexp.MustCompile(`(?i)^(?:(?:SET|RESET|CREATE|ALTER|COMMENT|GRANT|REVOKE|DROP|INSERT|BEGIN|COMMIT|START\s+TRANSACTION|SECURITY\s+LABEL|REFRESH\s+MATERIALIZED\s+VIEW)\b|` +
+		`SELECT\s+(?:\*\s+FROM\s+)?pg_catalog\.(?:set_config|setval|lo_\w+|lowrite|pg_restore_\w+)\s*\()`)
+	pgAtomic = regexp.MustCompile(`(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b.*\bBEGIN\s+ATOMIC\b`)
+	pgNoBody = regexp.MustCompile(`(?i)\bBEGIN\s+ATOMIC\s+END$`)
+	// Accounts belong to the whole server; a user mapping does not.
+	pgAccounts    = regexp.MustCompile(`(?i)^(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|GROUP|TABLESPACE)\b`)
+	pgUserMapping = regexp.MustCompile(`(?i)^(?:CREATE|ALTER|DROP)\s+USER\s+MAPPING\b`)
+
+	// What mysqldump, mariadb-dump and phpMyAdmin write.
+	myDumped     = regexp.MustCompile(`(?i)^(?:(?:SET|DROP|CREATE|ALTER|INSERT|REPLACE|COMMIT|BEGIN|TRUNCATE|START\s+TRANSACTION|LOCK\s+TABLES|UNLOCK\s+TABLES|RENAME\s+TABLE)\b|SELECT\s+SETVAL\s*\(|DO\s+SETVAL\s*\([^()]*\)$)`) // mariadb-dump's sequences
+	myText       = regexp.MustCompile(`'(?:[^'\\]|\\.)*'`)
+	myQuotedName = regexp.MustCompile("`(?:[^`]|``)*`")
+	// Changing a setting of the server; reading one is fine.
+	mySetsServer = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:GLOBAL|PERSIST|PERSIST_ONLY)(?:\s+|\.)[\w.]+\s*:?=`)
+	myFromSelect = regexp.MustCompile("(?i)^(?:INSERT|REPLACE)\\b[^'\"(]*(?:\\([^'\")]*\\))?\\s*(?:SELECT|WITH)\\b")
+	// Each name, with the database in front of it when it has one.
+	myNames = regexp.MustCompile("(" + myAnyName + ")(\\s*\\.\\s*" + myAnyName + ")?")
 
 	myWholeDB = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
 	myServer  = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE))\b`)
@@ -145,6 +168,8 @@ func (s *sqlScan) run(ctx context.Context) error {
 			if f := bytes.Fields(l); len(f) > 1 {
 				s.delim = bytes.Clone(f[1])
 			}
+		case !s.my && c == ';' && s.depth > 0: // the actions of a rule
+			s.keep(c)
 		case c == s.delim[0] && s.next(string(s.delim[1:])):
 			_, _ = s.br.Discard(len(s.delim) - 1)
 			err = s.end()
@@ -169,6 +194,11 @@ func (s *sqlScan) run(ctx context.Context) error {
 				err = errors.New("this file holds a command for the psql program (" + shortSQL(l) + "), not only SQL; make it again with pg_dump, without -C")
 			}
 		default:
+			if !s.my && c == '(' {
+				s.depth++
+			} else if c == ')' && s.depth > 0 {
+				s.depth--
+			}
 			s.keep(c)
 		}
 		if err != nil {
@@ -277,14 +307,18 @@ func sqlCut(err error) error {
 // end looks at one whole statement.
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
-	s.stmt, s.last = s.stmt[:0], [2]byte{}
+	s.stmt, s.last, s.depth = s.stmt[:0], [2]byte{}, 0
 	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
 		whole, server = myWholeDB, myServer
 	} else if len(q) > 4 && bytes.EqualFold(q[:4], []byte("COPY")) {
 		bare = pgQuoted.ReplaceAll(q, []byte(`q`))
 	}
+	foreign := func() error {
+		return errors.New("this file holds something pg_dump and mysqldump do not write (" + shortSQL(q) + "); Beacle restores database dumps, run other SQL by hand")
+	}
 	switch {
+	case len(q) == 0:
 	case whole.Match(q):
 		return errors.New("this file names its own database (" + shortSQL(q) + "), so it could overwrite another one; make it again without --databases or -C")
 	case server.Match(bare):
@@ -293,18 +327,48 @@ func (s *sqlScan) end() error {
 		if mySQLMode.Match(q) {
 			s.noEscape = bytes.Contains(bytes.ToUpper(q), []byte("NO_BACKSLASH_ESCAPES"))
 		}
-		if hit := myTarget.FindSubmatch(q); hit != nil {
-			name := string(hit[1])
-			if name[0] == '`' || name[0] == '"' {
-				name = strings.ReplaceAll(name[1:len(name)-1], "``", "`")
-			}
-			s.dbs[name] = true
+		// What is in quotes is data. Only the start of a long INSERT matters.
+		head := q
+		insert := len(q) > 6 && (bytes.EqualFold(q[:6], []byte("INSERT")) || bytes.EqualFold(q[:6], []byte("REPLAC")))
+		if insert {
+			head = q[:min(len(q), 4<<10)]
 		}
+		set := len(q) > 3 && bytes.EqualFold(q[:3], []byte("SET"))
+		if insert || set {
+			head = myQuotedName.ReplaceAll(myText.ReplaceAll(head, []byte("0")), []byte("n"))
+		}
+		switch {
+		case !myDumped.Match(q) || insert && myFromSelect.Match(head):
+			return foreign()
+		case set && mySetsServer.Match(head):
+			return errors.New("this file changes a setting of the database server (" + shortSQL(q) + "); make it again with mysqldump --set-gtid-purged=OFF")
+		}
+		if hit := myTarget.FindSubmatch(q); hit != nil {
+			s.named(hit[1])
+		}
+		// These take a list of tables, each with its own database.
+		if f := bytes.Fields(q); len(f) > 1 && (bytes.EqualFold(f[0], []byte("DROP")) || bytes.EqualFold(f[0], []byte("RENAME"))) {
+			for _, hit := range myNames.FindAllSubmatch(q, -1) {
+				if len(hit[2]) > 0 {
+					s.named(hit[1])
+				}
+			}
+		}
+	case s.atomic:
+		s.atomic = !bytes.EqualFold(q, []byte("END"))
 	case pgReading.Match(q) && !pgHarmless.Match(q):
 		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
 	case pgCopyIn.Match(bare):
 		return s.copyData()
+	case !pgDumped.Match(q):
+		return foreign()
+	case pgAccounts.Match(q) && !pgUserMapping.Match(q):
+		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	default:
+		if pgAtomic.Match(q) {
+			bare = pgQuoted.ReplaceAll(q, []byte(`q`))
+			s.atomic = pgAtomic.Match(bare) && !pgNoBody.Match(bare)
+		}
 		for _, re := range []*regexp.Regexp{pgForRole, pgRoleStmt} {
 			if hit := re.FindSubmatch(q); hit != nil {
 				for _, role := range hit[1:] {
@@ -315,6 +379,15 @@ func (s *sqlScan) end() error {
 		}
 	}
 	return nil
+}
+
+// named notes a database a statement writes in front of a table.
+func (s *sqlScan) named(b []byte) {
+	name := string(b)
+	if name[0] == '`' || name[0] == '"' {
+		name = strings.ReplaceAll(name[1:len(name)-1], "``", "`")
+	}
+	s.dbs[name] = true
 }
 
 // copyData skips the rows after COPY … FROM stdin.

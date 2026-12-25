@@ -33,6 +33,11 @@
 - **SSH logins** — an address that a user name or certificate could have
   planted is not named. The last-administrator guard counts only accounts
   that can become root for anything.
+- **Database files** — a restore now takes only the statements `pg_dump`,
+  `mysqldump` and `mariadb-dump` write, and notices a second database in a
+  list. A hand-written script with `DO`, `UPDATE` or `SELECT` is refused. A
+  backup swapped together with its description is refused, and unusual
+  database names or a fake socket in `/tmp` can no longer mislead the agent.
 - **Go 1.26.12 and new SSH library** — the panel and the agent are built
   without the known vulnerabilities the older versions had.
 
