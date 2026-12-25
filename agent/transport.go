@@ -137,6 +137,23 @@ func (t *agentTransport) lastHandshake() time.Time {
 	return st[0].LastHandshake
 }
 
+// panelAddr is where the panel's WireGuard packets come from. Invalid when the
+// agent does not use WireGuard or has not heard from the panel yet.
+func (t *agentTransport) panelAddr() netip.Addr {
+	t.mu.Lock()
+	tun := t.tun
+	t.mu.Unlock()
+	if tun == nil {
+		return netip.Addr{}
+	}
+	st, err := tun.Stats()
+	if err != nil || len(st) == 0 {
+		return netip.Addr{}
+	}
+	a, _ := netip.ParseAddrPort(st[0].Endpoint)
+	return a.Addr().Unmap()
+}
+
 func upTunnel(w *WGConfig) (*wgnet.Tunnel, error) {
 	priv, err := shared.ParseWGKey(w.PrivateKey)
 	if err != nil {

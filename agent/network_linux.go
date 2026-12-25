@@ -320,10 +320,28 @@ func dockerReach(p *shared.NetPort) {
 
 var (
 	plainPortRe = regexp.MustCompile(`^[0-9:,-]*$`)
-	// Conditions the firewall listing does not break out into fields.
-	fwConditionRe = regexp.MustCompile(` ! | -d | \(more conditions\) | --sport| -m (limit|recent|set|mac|owner|connlimit|hashlimit|time) `)
-	fwStateRe     = regexp.MustCompile(` --(ct)?state \S+`)
+	// The only shapes of a rule whose conditions the listing breaks out in
+	// full. Anything else may hold one it does not: another destination, TCP
+	// flags, a rate, a country.
+	iptablesReadRe = regexp.MustCompile(`^-A \S+( -[spi] \S+| -m (tcp|udp|comment|state|conntrack|multiport|icmp|icmp6)| --(dport|dports|state|ctstate|reject-with|comment|icmp-type) ("(\\.|[^"\\])*"|\S+)| -[jg] \S+)*$`)
+	ufwReadRe      = regexp.MustCompile(`^\[\s*\d+\]\s+(Anywhere|[\d,:]+(/(tcp|udp))?|[A-Za-z][A-Za-z ]*?)( \(v6\))?( on \S+)?\s+(ALLOW|DENY|REJECT|LIMIT) IN\s+(Anywhere|[\da-fA-F.:]+(/\d+)?)( \(v6\))?(\s+\(log(-all)?\))?(\s+#.*)?$`)
+	richReadRe     = regexp.MustCompile(`^rule( family="ipv[46]")?( source address="[^"]*")?( port port="[^"]*" protocol="[^"]*")?( log( [a-z-]+="[^"]*")*)?( audit)? (accept|drop|reject( type="[^"]*")?)$`)
+	ufwOutRe       = regexp.MustCompile(`\s(ALLOW|DENY|REJECT|LIMIT) (OUT|FWD)\s`)
+	fwStateRe      = regexp.MustCompile(` --(ct)?state \S+`)
 )
+
+// fwUnread: the rule holds conditions that are not in its fields.
+func fwUnread(raw string) bool {
+	switch {
+	case strings.HasPrefix(raw, "-A "):
+		return !iptablesReadRe.MatchString(strings.Replace(raw, " ! -i lo ", " ", 1))
+	case strings.HasPrefix(raw, "["):
+		return !ufwReadRe.MatchString(raw)
+	case strings.HasPrefix(raw, "rule "):
+		return !richReadRe.MatchString(raw)
+	}
+	return strings.Contains(raw, nftUnread)
+}
 
 // portReach decides who gets through to a port of this host, going through
 // the rules in order as the firewall does. It says "unknown" rather than
@@ -376,21 +394,20 @@ func portReach(p *shared.NetPort, st shared.FirewallStatus) {
 		sort.SliceStable(rules, func(i, j int) bool { return rules[i].Action == "deny" && rules[j].Action != "deny" })
 	}
 	for _, r := range rules {
-		if r.Interface == "lo" || (r.Proto != "any" && r.Proto != "" && r.Proto != p.Protocol && r.Proto != "all") {
+		// Outgoing rules say nothing about who gets in, and a block for IPv6
+		// alone leaves IPv4 open.
+		v6Deny := r.Action == "deny" && (strings.Contains(r.Raw, "(v6)") || strings.Contains(r.Raw, `family="ipv6"`))
+		if ufwOutRe.MatchString(r.Raw) || v6Deny || r.Interface == "lo" || (r.Proto != "any" && r.Proto != "" && r.Proto != p.Protocol && r.Proto != "all") {
 			continue
 		}
 		readable := plainPortRe.MatchString(r.Port)
 		if readable && !fwPortCovers(r.Port, p.Port) {
 			continue
 		}
-		raw := " " + r.Raw + " "
-		if m := fwStateRe.FindString(raw); m != "" {
-			if !strings.Contains(m, "NEW") {
-				continue // answers to connections made from here
-			}
-			raw = strings.Replace(raw, m, " ", 1)
+		if m := fwStateRe.FindString(" " + r.Raw); m != "" && !strings.Contains(m, "NEW") {
+			continue // answers to connections made from here
 		}
-		conditional := !readable || fwConditionRe.MatchString(raw)
+		conditional := !readable || fwUnread(r.Raw)
 		switch r.Action {
 		case "allow":
 			switch {
@@ -565,6 +582,9 @@ func guardAddress(source string) error {
 		if a, err := netip.ParseAddr(c.Address); err == nil && c.SSH && p.Contains(a) {
 			return fmt.Errorf("someone is signed in over SSH from %s right now, so Beacle does not block it", c.Address)
 		}
+	}
+	if a := transport.panelAddr(); a.IsValid() && p.Contains(a) {
+		return fmt.Errorf("the Beacle panel connects from %s, so Beacle does not block it", a)
 	}
 	mine, _ := net.InterfaceAddrs()
 	for _, m := range mine {

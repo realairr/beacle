@@ -33,6 +33,18 @@ func TestPortReach(t *testing.T) {
 	off.Enabled = false
 	fwd := shared.FirewallStatus{Backend: "firewalld", Enabled: true, Rules: []shared.FirewallRule{
 		{Action: "allow", Port: "80", Proto: "tcp"}, {Action: "deny", Port: "80", Proto: "tcp"}}}
+	// Rules with conditions nobody reads must not close a port.
+	flags, _ := parseIptablesRules("-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --tcp-flags FIN,SYN FIN -j DROP\n-A INPUT -p tcp -m geoip --source-country XX -m tcp --dport 80 -j DROP")
+	odd := shared.FirewallStatus{Backend: "iptables", Enabled: true, Rules: flags, DefaultIncoming: "allow"}
+	listed := func(raw string, r shared.FirewallRule) shared.FirewallRule { r.Raw = raw; return r }
+	out := shared.FirewallStatus{Backend: "ufw", Enabled: true, DefaultIncoming: "allow", Rules: []shared.FirewallRule{
+		listed("[ 1] 80                         DENY OUT    Anywhere                   (out)", shared.FirewallRule{Action: "deny", Port: "80", Proto: "any"}),
+		listed("[ 2] 80 (v6)                    DENY IN     Anywhere (v6)", shared.FirewallRule{Action: "deny", Port: "80", Proto: "any"})}}
+	blocked := shared.FirewallStatus{Backend: "ufw", Enabled: true, DefaultIncoming: "allow", Rules: []shared.FirewallRule{
+		listed("[ 1] 80/tcp                     DENY IN     Anywhere                   # no web", shared.FirewallRule{Action: "deny", Port: "80", Proto: "tcp"})}}
+	rich := shared.FirewallStatus{Backend: "firewalld", Enabled: true, DefaultIncoming: "allow", Rules: []shared.FirewallRule{
+		parseFwRichRule(`rule family="ipv4" destination address="192.0.2.1" drop`),
+		parseFwRichRule(`rule service name="ssh" drop`)}}
 	custom, _ := parseIptablesRules("-P INPUT DROP\n-A INPUT -j my-rules")
 	chain := shared.FirewallStatus{Backend: "iptables", Enabled: true, Rules: custom, DefaultIncoming: "deny"}
 
@@ -63,6 +75,10 @@ func TestPortReach(t *testing.T) {
 		{"wrong protocol", ufwPlain, 443, "udp", any, "nobody", "default", ""},
 		{"unreadable rule", ufw, 9999, "tcp", any, "unknown", "unknown", ""},
 		{"firewalld denies first", fwd, 80, "tcp", any, "nobody", "rule", ""},
+		{"unread conditions close nothing", odd, 80, "tcp", any, "internet", "default", ""},
+		{"outgoing and IPv6 blocks close nothing", out, 80, "tcp", any, "internet", "default", ""},
+		{"a plain ufw block", blocked, 80, "tcp", any, "nobody", "rule", ""},
+		{"firewalld rules for something else", rich, 80, "tcp", any, "internet", "default", ""},
 		{"own chain", chain, 80, "tcp", any, "unknown", "unknown", ""},
 	} {
 		p := shared.NetPort{Port: c.port, Protocol: c.proto, Addresses: c.addrs}

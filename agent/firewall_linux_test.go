@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"beacle/shared"
 )
 
 // What `iptables -S INPUT` prints on an Oracle Cloud Ubuntu image.
@@ -44,6 +47,40 @@ func TestActiveFirewallDetection(t *testing.T) {
 	}
 	if iptablesFilters("-P INPUT ACCEPT\n-A INPUT -j ts-input\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd") {
 		t.Error("other programs' chains are not a firewall the user set up")
+	}
+}
+
+func TestBlockGoesInFrontOfAllows(t *testing.T) {
+	rules, _ := parseIptablesRules(oracleInput)
+	// Behind "established", in front of icmp and everything after it.
+	if at := iptablesDenyAt(rules); at != 2 {
+		t.Errorf("position %d, want 2", at)
+	}
+	own, _ := parseIptablesRules("-P INPUT ACCEPT\n-A INPUT -j ts-input\n-A INPUT -i lo -j ACCEPT\n-A INPUT -s 10.0.0.0/8 -m state --state RELATED,ESTABLISHED -j ACCEPT")
+	if at := iptablesDenyAt(own); at != 3 {
+		t.Errorf("position %d, want 3", at)
+	}
+	got := strings.Join(iptablesArgs(shared.FirewallRuleSpec{Port: "80", Proto: "tcp"}, false, 2), " ")
+	if got != "-I INPUT 2 ! -i lo -p tcp -m tcp --dport 80 -j DROP -m comment --comment beacle" {
+		t.Error(got)
+	}
+	if r := parseIptablesLine("-A INPUT ! -i lo -p tcp -m tcp --dport 80 -j DROP", 1); r.Interface != "" || fwUnread(r.Raw) {
+		t.Errorf("our own block is misread: %+v", r)
+	}
+	ufw := ufwCommands(shared.FirewallRuleSpec{Source: "203.0.113.7"}, false)
+	if len(ufw) != 3 || !strings.Contains(ufw[2], "prepend") {
+		t.Errorf("ufw block: %q", ufw)
+	}
+}
+
+func TestDenyGuard(t *testing.T) {
+	for _, src := range []string{"", "0.0.0.0/0", "::/0", "127.0.0.0/8", "100.64.0.0/10"} {
+		if _, err := guardDeny(shared.FirewallRuleSpec{Port: "22", Proto: "tcp", Source: src}, []int{22}); err == nil {
+			t.Errorf("SSH blocked for %q", src)
+		}
+	}
+	if _, err := guardDeny(shared.FirewallRuleSpec{Port: "22", Proto: "tcp", Source: "203.0.113.7"}, []int{22}); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -35,6 +35,10 @@
 
 ### Fixed
 
+- **Firewall: a block that let the address in anyway** — with ufw and
+  iptables a block was added after the allows, and the first matching rule
+  wins. It now goes in front of them. A block that would cut off SSH, the
+  panel or an administrator is refused.
 - **Firewall: the wrong one was shown** — with ufw installed but switched
   off, its empty list hid the iptables rules that were really in force.
   Beacle now picks the firewall that is active.

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -332,29 +333,28 @@ func (c *linuxCollector) protectedPorts() []int {
 }
 
 func guardDeny(spec shared.FirewallRuleSpec, protected []int) (string, error) {
-	touches := func() int {
-		for _, p := range protected {
-			if fwPortCovers(spec.Port, p) {
-				return p
-			}
+	port := 0
+	for _, p := range protected {
+		if spec.Port != "" && fwPortCovers(spec.Port, p) {
+			port = p
+			break
 		}
-		return 0
+	}
+	if spec.Port != "" && port == 0 {
+		return "", nil
+	}
+	if spec.Source == "" {
+		return "", fmt.Errorf("refusing to deny protected port %d to the whole world (ssh/agent guard)", port)
+	}
+	// Blocks go in front of the allows, so one that holds the administrator's
+	// own address would lock them out. 0.0.0.0/0 holds it too.
+	if err := guardAddress(spec.Source); err != nil {
+		return "", err
 	}
 	if spec.Port == "" {
-		// Whole-IP block: validation already forced a source. Legitimate
-		// (blocking an attacker), but say it out loud.
-		if err := guardAddress(spec.Source); err != nil {
-			return "", err
-		}
 		return fmt.Sprintf("blocks ALL ports including SSH for %s", spec.Source), nil
 	}
-	if p := touches(); p > 0 && spec.Source == "" {
-		return "", fmt.Errorf("refusing to deny protected port %d to the whole world (ssh/agent guard)", p)
-	}
-	if p := touches(); p > 0 {
-		return fmt.Sprintf("touches protected port %d (ssh/agent) for %s", p, spec.Source), nil
-	}
-	return "", nil
+	return fmt.Sprintf("touches protected port %d (ssh/agent) for %s", port, spec.Source), nil
 }
 
 // --- status ---------------------------------------------------------------------
@@ -534,46 +534,48 @@ func parseUfwApp(out string) (ports, proto string) {
 	return strings.Join(all, ","), proto
 }
 
-func ufwCommands(verb string, spec shared.FirewallRuleSpec) []string {
+// ufwArgs are the ufw calls a rule takes. The first matching rule wins, so a
+// block goes to the top. ufw will not move a rule that is already there, and
+// skips the new one when an allow for the same traffic exists: a plain "deny"
+// turns either into a block in place, which is then taken out.
+func ufwArgs(spec shared.FirewallRuleSpec, allow bool) [][]string {
 	port := strings.ReplaceAll(spec.Port, "-", ":")
-	var argv []string
-	pp := port + "/" + spec.Proto
+	var rule []string
 	switch {
 	case spec.Port == "":
-		argv = []string{"ufw", verb, "from", spec.Source}
+		rule = []string{"from", spec.Source}
 	case spec.Source == "":
-		argv = []string{"ufw", verb, pp}
+		rule = []string{port + "/" + spec.Proto}
 	default:
-		argv = []string{"ufw", verb, "from", spec.Source, "to", "any", "port", port, "proto", spec.Proto}
+		rule = []string{"from", spec.Source, "to", "any", "port", port, "proto", spec.Proto}
 	}
+	add := rule
 	if spec.Comment != "" {
-		argv = append(argv, "comment", spec.Comment)
+		add = append(slices.Clone(rule), "comment", spec.Comment)
 	}
-	return []string{shellJoin(argv)}
+	if allow {
+		return [][]string{append([]string{"allow"}, add...)}
+	}
+	return [][]string{
+		append([]string{"deny"}, rule...),
+		append([]string{"delete", "deny"}, rule...),
+		append([]string{"prepend", "deny"}, add...),
+	}
+}
+
+func ufwCommands(spec shared.FirewallRuleSpec, allow bool) []string {
+	var out []string
+	for _, args := range ufwArgs(spec, allow) {
+		out = append(out, shellJoin(append([]string{"ufw"}, args...)))
+	}
+	return out
 }
 
 func ufwRun(spec shared.FirewallRuleSpec, allow bool) error {
-	verb := "deny"
-	if allow {
-		verb = "allow"
-	}
-	port := strings.ReplaceAll(spec.Port, "-", ":")
-	var args []string
-	pp := port + "/" + spec.Proto
-	switch {
-	case spec.Port == "":
-		args = []string{verb, "from", spec.Source}
-	case spec.Source == "":
-		args = []string{verb, pp}
-	default:
-		args = []string{verb, "from", spec.Source, "to", "any", "port", port, "proto", spec.Proto}
-	}
-	if spec.Comment != "" {
-		args = append(args, "comment", spec.Comment)
-	}
-	out, err := runCmd(30*time.Second, "ufw", args...)
-	if err != nil {
-		return fmt.Errorf("ufw %s: %s", verb, firstLine(out))
+	for _, args := range ufwArgs(spec, allow) {
+		if out, err := runCmd(30*time.Second, "ufw", args...); err != nil {
+			return fmt.Errorf("ufw %s: %s", args[0], firstLine(out))
+		}
 	}
 	return nil
 }
@@ -851,7 +853,8 @@ func parseIptablesLine(line string, id int) shared.FirewallRule {
 				i++
 			}
 		case "-i":
-			if i+1 < len(fields) {
+			// "! -i lo" is every interface but that one, not that one.
+			if i+1 < len(fields) && fields[i-1] != "!" {
 				r.Interface = fields[i+1]
 				i++
 			}
@@ -885,12 +888,32 @@ func parseIptablesLine(line string, id int) shared.FirewallRule {
 	return r
 }
 
-func iptablesArgs(spec shared.FirewallRuleSpec, allow bool) []string {
-	target := "DROP"
-	if allow {
-		target = "ACCEPT"
+// iptablesOwnRe: rules that keep this server's own traffic, connections that
+// are already open and Tailscale working. A block goes behind them.
+var iptablesOwnRe = regexp.MustCompile(`^-A INPUT( -i lo| -j ts-input| -m (state|conntrack) --(ct)?state (RELATED,ESTABLISHED|ESTABLISHED,RELATED))( -m comment --comment ("[^"]*"|\S+))?( -j ACCEPT)?$`)
+
+// iptablesDenyAt is the position for a block: in front of every rule that
+// could let the same traffic in, as the first matching rule wins.
+func iptablesDenyAt(rules []shared.FirewallRule) int {
+	at := 0
+	for at < len(rules) && iptablesOwnRe.MatchString(rules[at].Raw) {
+		at++
 	}
+	return at + 1
+}
+
+// iptablesArgs appends an allow, and inserts a block at denyAt.
+func iptablesArgs(spec shared.FirewallRuleSpec, allow bool, denyAt int) []string {
+	target := "ACCEPT"
 	args := []string{"-A", "INPUT"}
+	if !allow {
+		target = "DROP"
+		args = []string{"-I", "INPUT", strconv.Itoa(denyAt)}
+		if spec.Source == "" {
+			// A proxy on this server still has to reach the port.
+			args = append(args, "!", "-i", "lo")
+		}
+	}
 	if spec.Source != "" {
 		args = append(args, "-s", spec.Source)
 	}
@@ -898,13 +921,25 @@ func iptablesArgs(spec shared.FirewallRuleSpec, allow bool) []string {
 		args = append(args, "-p", spec.Proto, "-m", spec.Proto, "--dport",
 			strings.ReplaceAll(spec.Port, "-", ":"))
 	}
-	args = append(args, "-j", target)
-	if spec.Comment != "" {
-		args = append(args, "-m", "comment", "--comment", spec.Comment)
-	} else {
-		args = append(args, "-m", "comment", "--comment", "beacle")
+	comment := spec.Comment
+	if comment == "" {
+		comment = "beacle"
 	}
-	return args
+	return append(args, "-j", target, "-m", "comment", "--comment", comment)
+}
+
+// iptablesCommand reads the chain first, for where a block has to go.
+func iptablesCommand(spec shared.FirewallRuleSpec, allow bool) ([]string, error) {
+	at := 0
+	if !allow {
+		out, err := runCmd(15*time.Second, "iptables", "-S", "INPUT")
+		if err != nil {
+			return nil, fmt.Errorf("iptables: %v", err)
+		}
+		rules, _ := parseIptablesRules(out)
+		at = iptablesDenyAt(rules)
+	}
+	return iptablesArgs(spec, allow, at), nil
 }
 
 func iptablesPersist() {
@@ -915,7 +950,11 @@ func iptablesPersist() {
 }
 
 func iptablesRun(spec shared.FirewallRuleSpec, allow bool) error {
-	out, err := runCmd(30*time.Second, "iptables", iptablesArgs(spec, allow)...)
+	args, err := iptablesCommand(spec, allow)
+	if err != nil {
+		return err
+	}
+	out, err := runCmd(30*time.Second, "iptables", args...)
 	if err != nil {
 		return fmt.Errorf("iptables: %s", firstLine(out))
 	}
@@ -1238,11 +1277,7 @@ func (c *linuxCollector) FirewallDryRun(req shared.FirewallDryRunRequest) (share
 	}
 	switch backend {
 	case fwBackendUFW:
-		verb := "deny"
-		if allow {
-			verb = "allow"
-		}
-		out.Commands = ufwCommands(verb, spec)
+		out.Commands = ufwCommands(spec, allow)
 	case fwBackendFirewalld:
 		zone := firewalldZone()
 		if spec.Port != "" && spec.Source == "" && allow {
@@ -1262,7 +1297,11 @@ func (c *linuxCollector) FirewallDryRun(req shared.FirewallDryRunRequest) (share
 			}
 		}
 	case fwBackendIptables:
-		out.Commands = []string{shellJoin(append([]string{"iptables"}, iptablesArgs(spec, allow)...))}
+		args, err := iptablesCommand(spec, allow)
+		if err != nil {
+			return out, err
+		}
+		out.Commands = []string{shellJoin(append([]string{"iptables"}, args...))}
 	}
 	return out, nil
 }
