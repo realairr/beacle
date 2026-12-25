@@ -617,7 +617,11 @@ class FirewallRule {
 }
 
 class FirewallStatus {
-  final String backend, backendDetail, defaultIncoming, note;
+  final String backend, backendDetail, defaultIncoming, defaultIncoming6, note;
+
+  /// iptables keeps IPv6 rules of its own, listed and changed apart.
+  final bool hasIpv6;
+  final List<FirewallRule> rules6;
 
   /// oracle, google or aws: a cloud with a firewall of its own in front.
   final String cloud;
@@ -634,6 +638,9 @@ class FirewallStatus {
         enabled = _b(j['enabled']),
         editable = _b(j['editable']),
         rules = _list(j['rules'], FirewallRule.fromJson),
+        hasIpv6 = _b(j['has_ipv6']),
+        rules6 = _list(j['rules6'], FirewallRule.fromJson),
+        defaultIncoming6 = _s(j['default_incoming6']),
         protectedPorts = ((j['protected_ports'] as List?) ?? [])
             .map((e) => (e as num).toInt())
             .toList(),
@@ -642,13 +649,16 @@ class FirewallStatus {
 
 class FirewallRuleSpec {
   String action, proto, port, source, comment;
+  bool ipv6;
   FirewallRuleSpec(
       {this.action = 'allow',
       this.proto = 'tcp',
       this.port = '',
       this.source = '',
-      this.comment = ''});
+      this.comment = '',
+      this.ipv6 = false});
   Map<String, dynamic> toJson() => {
+        if (ipv6) 'ipv6': true,
         'action': action,
         'proto': proto,
         'port': port,

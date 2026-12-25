@@ -47,11 +47,13 @@ Future<bool> showFirewallRuleDialog(
   String port = '',
   String source = '',
   String cloud = '',
+  bool ipv6 = false,
 }) async =>
     await showDialog<bool>(
       context: context,
       builder: (_) => _FirewallRuleDialog(
-          vpsId: vpsId, vpsName: vpsName, action: action, proto: proto, port: port, source: source, cloud: cloud),
+          vpsId: vpsId, vpsName: vpsName, action: action, proto: proto, port: port, source: source, cloud: cloud,
+          ipv6: ipv6),
     ) ??
     false;
 
@@ -72,6 +74,7 @@ Future<bool> showFirewallDeleteDialog(
 
 class _FirewallRuleDialog extends StatefulWidget {
   final String vpsId, vpsName, action, proto, port, source, cloud;
+  final bool ipv6;
   const _FirewallRuleDialog(
       {required this.vpsId,
       required this.vpsName,
@@ -79,7 +82,8 @@ class _FirewallRuleDialog extends StatefulWidget {
       required this.proto,
       required this.port,
       required this.source,
-      required this.cloud});
+      required this.cloud,
+      required this.ipv6});
 
   @override
   State<_FirewallRuleDialog> createState() => _FirewallRuleDialogState();
@@ -116,6 +120,7 @@ class _FirewallRuleDialogState extends State<_FirewallRuleDialog> {
         port: _port.text.trim(),
         source: _source.text.trim(),
         comment: _comment.text.trim(),
+        ipv6: widget.ipv6,
       );
 
   Future<void> _preview() async {
@@ -168,7 +173,8 @@ class _FirewallRuleDialogState extends State<_FirewallRuleDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text('${context.l.t(_action == 'allow' ? 'fwAllowTitle' : 'fwDenyTitle')} · ${widget.vpsName}'),
+      title: Text('${context.l.t(_action == 'allow' ? 'fwAllowTitle' : 'fwDenyTitle')} · ${widget.vpsName}'
+          '${widget.ipv6 ? ' · IPv6' : ''}'),
       content: SizedBox(
         width: 520,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [

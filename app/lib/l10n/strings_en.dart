@@ -209,6 +209,8 @@ const _en = <String, String>{
   'fwEnabled': 'active',
   'fwDisabled': 'inactive',
   'fwRules': 'Input rules',
+  'fwRulesV4': 'IPv4 rules',
+  'fwRulesV6': 'IPv6 rules',
   'fwEmpty': 'No rules — traffic is governed by the incoming default alone.',
   'fwOpenPorts': 'Listening ports',
   'fwAllow': 'Allow',

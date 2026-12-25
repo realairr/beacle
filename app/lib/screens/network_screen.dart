@@ -39,7 +39,7 @@ class NetworkScreen extends StatelessWidget {
       ServerTab(l.t('ntTraffic'), _traffic),
       ServerTab(l.t('ntPorts'), _ports, count: (d) => d.ports.length),
       ServerTab(l.t('ntConnections'), _connections, count: (d) => d.connections.length),
-      ServerTab(l.t('ntFirewall'), _firewall, count: (d) => d.fw?.rules.length ?? 0),
+      ServerTab(l.t('ntFirewall'), _firewall, count: (d) => (d.fw?.rules.length ?? 0) + (d.fw?.rules6.length ?? 0)),
       ServerTab(l.t('ntDns'), _dns),
     ]);
   }
@@ -110,9 +110,10 @@ class NetworkScreen extends StatelessWidget {
   }
 
   static Future<void> _rule(BuildContext context, ServerView<_Net> v, String action,
-      {String proto = 'tcp', String port = '', String source = ''}) async {
+      {String proto = 'tcp', String port = '', String source = '', bool ipv6 = false}) async {
     final done = await showFirewallRuleDialog(context,
-        vpsId: v.vps.id, vpsName: v.vps.name, action: action, proto: proto, port: port, source: source, cloud: v.data.fw?.cloud ?? '');
+        vpsId: v.vps.id, vpsName: v.vps.name, action: action, proto: proto, port: port, source: source, cloud: v.data.fw?.cloud ?? '',
+        ipv6: ipv6);
     if (done) await v.reload();
   }
 
@@ -124,15 +125,17 @@ class NetworkScreen extends StatelessWidget {
         return Tooltip(message: l.t('ntProtected'), child: Icon(Icons.lock_outline, size: 14, color: BeacleColors.textDim));
       }
       final why = strOf(p, 'why'), reach = strOf(p, 'reach');
+      // Open over IPv6 alone: only an IPv6 rule closes it.
+      final ipv6 = why == 'ipv6' && (v.data.fw?.hasIpv6 ?? false);
       // A rule changes nothing for ports Docker opens past the firewall, or
       // for ones that listen on a single address.
-      if (!editable || why.startsWith('docker') || why == 'loopback' || why == 'address' || why == 'ipv6') {
+      if (!editable || why.startsWith('docker') || why == 'loopback' || why == 'address' || (why == 'ipv6' && !ipv6)) {
         return const SizedBox.shrink();
       }
       final allow = reach == 'nobody' || reach == 'some';
       return SmallButton(l.t(allow ? 'fwAllow' : 'ntBlock'),
           onPressed: () =>
-              _rule(context, v, allow ? 'allow' : 'deny', proto: strOf(p, 'protocol'), port: '${p['port']}'));
+              _rule(context, v, allow ? 'allow' : 'deny', proto: strOf(p, 'protocol'), port: '${p['port']}', ipv6: ipv6));
     }
 
     return [
@@ -235,11 +238,32 @@ class NetworkScreen extends StatelessWidget {
             padding: const EdgeInsets.only(top: 8),
             child: Text(f.note, style: TextStyle(fontSize: 12, color: BeacleColors.warn))),
       CloudNote(f.cloud),
+      ..._rules(context, v, f, f.rules, delete, title: f.hasIpv6 ? l.t('fwRulesV4') : l.t('fwRules')),
+      if (f.hasIpv6) ...[
+        const SizedBox(height: 10),
+        ..._rules(context, v, f, f.rules6, delete, title: l.t('fwRulesV6'), ipv6: true),
+      ],
+    ];
+  }
+
+  static List<Widget> _rules(BuildContext context, ServerView<_Net> v, FirewallStatus f, List<FirewallRule> rules,
+      Future<void> Function(FirewallRule) delete,
+      {required String title, bool ipv6 = false}) {
+    final l = context.l;
+    final policy = ipv6 ? f.defaultIncoming6 : f.defaultIncoming;
+    return [
       const SizedBox(height: 6),
-      SectionHead(l.t('fwRules'), actions: [
-        SmallButton(l.t('fwAllow'), icon: Icons.add, onPressed: f.editable ? () => _rule(context, v, 'allow') : null),
+      SectionHead(title, actions: [
+        // Each family has a default of its own.
+        if (ipv6 && policy.isNotEmpty)
+          Tag(l.t(policy == 'deny' ? 'ntRestBlocked' : 'ntRestAllowed'),
+              color: policy == 'deny' ? BeacleColors.ok : BeacleColors.warn),
+        SmallButton(l.t('fwAllow'),
+            icon: Icons.add, onPressed: f.editable ? () => _rule(context, v, 'allow', ipv6: ipv6) : null),
         SmallButton(l.t('ntBlockAddress'),
-            icon: Icons.block, color: BeacleColors.err, onPressed: f.editable ? () => _rule(context, v, 'deny') : null),
+            icon: Icons.block,
+            color: BeacleColors.err,
+            onPressed: f.editable ? () => _rule(context, v, 'deny', ipv6: ipv6) : null),
       ]),
       TableCard(
         flex: const [2, 3, 4, 7],
@@ -247,7 +271,7 @@ class NetworkScreen extends StatelessWidget {
         actions: 72,
         empty: l.t('fwEmpty'),
         rows: [
-          for (final r in f.rules)
+          for (final r in rules)
             if (v.matches([r.raw, r.summary, r.comment]))
               TableRowData(
                 [

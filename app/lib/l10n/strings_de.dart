@@ -209,6 +209,8 @@ const _de = <String, String>{
   'fwEnabled': 'aktiv',
   'fwDisabled': 'inaktiv',
   'fwRules': 'Eingangsregeln',
+  'fwRulesV4': 'IPv4-Regeln',
+  'fwRulesV6': 'IPv6-Regeln',
   'fwEmpty': 'Keine Regeln — der Verkehr wird nur durch den eingehenden Standard bestimmt.',
   'fwOpenPorts': 'Lauschende Ports',
   'fwAllow': 'Erlauben',

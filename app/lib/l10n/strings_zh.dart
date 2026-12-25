@@ -209,6 +209,8 @@ const _zh = <String, String>{
   'fwEnabled': '已启用',
   'fwDisabled': '未启用',
   'fwRules': '入站规则',
+  'fwRulesV4': 'IPv4 规则',
+  'fwRulesV6': 'IPv6 规则',
   'fwEmpty': '没有规则 —— 流量仅由默认入站策略决定。',
   'fwOpenPorts': '监听中的端口',
   'fwAllow': '允许',

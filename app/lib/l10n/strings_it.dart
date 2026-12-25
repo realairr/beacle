@@ -209,6 +209,8 @@ const _it = <String, String>{
   'fwEnabled': 'attivo',
   'fwDisabled': 'inattivo',
   'fwRules': 'Regole in ingresso',
+  'fwRulesV4': 'Regole IPv4',
+  'fwRulesV6': 'Regole IPv6',
   'fwEmpty': 'Nessuna regola — il traffico è governato solo dalla politica di ingresso predefinita.',
   'fwOpenPorts': 'Porte in ascolto',
   'fwAllow': 'Consenti',
