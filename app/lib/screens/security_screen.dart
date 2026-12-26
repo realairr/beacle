@@ -129,7 +129,7 @@ class SecurityScreen extends StatelessWidget {
           for (final e in rowsOf(v.data['failed']))
             if (v.matches([e['address'], e['users']]))
               TableRowData([
-                cell(strOf(e, 'address'), codeText),
+                cell(strOf(e, 'address').isEmpty ? '?' : strOf(e, 'address'), codeText),
                 cell(whoIs(context, strOf(e, 'address')).$1, dimText),
                 cell('${e['attempts']}'),
                 cell(
@@ -142,7 +142,7 @@ class SecurityScreen extends StatelessWidget {
               ],
                   actions: e['banned'] == true
                       ? Tag(l.t('scBanned'), color: BeacleColors.err)
-                      : whoIs(context, strOf(e, 'address')).$2
+                      : strOf(e, 'address').isEmpty || whoIs(context, strOf(e, 'address')).$2
                           ? null
                           : SmallButton(l.t('scBan'), onPressed: () => _ban(context, v, strOf(e, 'address')))),
         ],

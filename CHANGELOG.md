@@ -5,6 +5,7 @@
 ### Security
 
 - The app and the agent check a downloaded update against the SHA-256 GitHub lists for it, and change nothing if it differs or cannot be checked.
+- A database restore loads the very file it checked, `CREATE SERVER` is refused in a foreign file, the AI journal keeps more history, and failed SSH logins with an untrustworthy address are listed instead of hidden.
 
 ## 2.3.5 — 2026-12-26
 

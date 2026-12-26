@@ -784,8 +784,7 @@ func (s *Store) ListAlerts() []shared.Alert {
 
 // --- Action log --------------------------------------------------------------
 
-// journalMax is when the AI journal moves to .1, so it keeps one to two times
-// this much.
+// journalMax is when the AI journal moves to .1; five old ones are kept.
 const journalMax = 20 << 20
 
 // journal is the long record of what AI agents changed: the history in the
@@ -800,6 +799,9 @@ func (s *Store) journal(entry any) {
 	defer s.journalMu.Unlock()
 	p := filepath.Join(filepath.Dir(s.path), "mcp-log.jsonl")
 	if st, err := os.Stat(p); err == nil && st.Size() > journalMax {
+		for i := 4; i > 0; i-- {
+			_ = os.Rename(p+"."+strconv.Itoa(i), p+"."+strconv.Itoa(i+1))
+		}
 		_ = os.Rename(p, p+".1")
 	}
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

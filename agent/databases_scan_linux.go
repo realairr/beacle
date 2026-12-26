@@ -100,7 +100,7 @@ var (
 	myNames = regexp.MustCompile("(" + myAnyName + ")(\\s*\\.\\s*" + myAnyName + ")?")
 
 	myWholeDB   = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
-	myServer    = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
+	myServer    = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE|SERVER)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
 	myModeSet   = regexp.MustCompile(`^(?:@@)?(?:(?:session|local)(?:\s*\.\s*|\s+))?sql_mode\s*:?=\s*(\?|@(?:old|saved)_sql_mode)$`)
 	myLater     = regexp.MustCompile(`(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:PROCEDURE|EVENT)\b`)
 	myModeSaved = regexp.MustCompile(`^(@(?:old|saved)_sql_mode)\s*:?=\s*@@(?:session\.)?sql_mode$`)

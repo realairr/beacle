@@ -369,9 +369,8 @@ func summarizeSSH(events []sshEvent, now time.Time) (logins []shared.SSHLogin, f
 			}
 		}
 		total += f.Attempts
-		if ip != "" {
-			failed = append(failed, f)
-		}
+		// An empty address is the attempts whose real one cannot be told.
+		failed = append(failed, f)
 	}
 	sort.Slice(failed, func(i, j int) bool {
 		if failed[i].Attempts != failed[j].Attempts {
@@ -640,6 +639,9 @@ func sudoersUsers(rules string) map[string]bool {
 	return out
 }
 
+// sudoCommentRe is a comment after a rule; "#1000" is a user id, not one.
+var sudoCommentRe = regexp.MustCompile(`\s#(?:\D.*)?$`)
+
 var fullSudoRe = regexp.MustCompile(`^\s*(\S+)\s+ALL\s*=\s*(?:\(\s*(?:ALL|root)\s*(?::\s*ALL\s*)?\)\s*)?((?:(?:NOPASSWD|PASSWD|SETENV):\s*)*)ALL\s*$`)
 
 // fullSudo reports whether the account can become root for anything. Aliases,
@@ -649,6 +651,7 @@ var fullSudoRe = regexp.MustCompile(`^\s*(\S+)\s+ALL\s*=\s*(?:\(\s*(?:ALL|root)\
 func fullSudo(rules, name string, groups []string, password bool) bool {
 	full := false
 	for _, l := range strings.Split(rules, "\n") {
+		l = sudoCommentRe.ReplaceAllString(l, "")
 		f := strings.Fields(l)
 		if len(f) < 2 || !strings.Contains(l, "=") {
 			continue

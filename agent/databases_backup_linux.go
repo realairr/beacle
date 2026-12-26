@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"sync/atomic"
 	"time"
 
@@ -577,7 +578,7 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A file Beacle did not make stays one AI agents may not restore.
-		if !strings.HasPrefix(b.File, "file_") {
+		if b.File != "file_"+b.Database+".sql.gz" {
 			m.record(b.Path, b.SHA256)
 		}
 		in.timer.Stop()
@@ -685,6 +686,7 @@ func (m *dbManager) sendFile(to shared.DBSend) (shared.DBJob, error) {
 		if err != nil {
 			return err
 		}
+		defer f.close()
 		m.phase(j, "send")
 		got, err := sendBackup(ctx, to, func(w io.Writer) (*shared.DBBackup, error) {
 			r, h, err := f.open()
@@ -740,10 +742,27 @@ type dbFile struct {
 	// databases it writes to by name (MySQL)
 	dbs  []string
 	meta *shared.DBBackup
+	// The checked file stays open, so what is loaded is what was checked even
+	// if another one takes its name meanwhile.
+	held *os.File
 }
 
-func (f *dbFile) open() (io.Reader, *os.File, error) {
-	h, err := os.Open(f.path)
+func (f *dbFile) close() {
+	if f.held != nil {
+		_ = f.held.Close()
+	}
+}
+
+func (f *dbFile) open() (io.Reader, io.Closer, error) {
+	var h *os.File
+	var done io.Closer = io.NopCloser(nil)
+	var err error
+	if f.held != nil {
+		h = f.held
+		_, err = h.Seek(0, io.SeekStart)
+	} else if h, err = os.Open(f.path); err == nil {
+		done = h
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -751,20 +770,30 @@ func (f *dbFile) open() (io.Reader, *os.File, error) {
 	if magic, _ := br.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
 		gz, err := gzip.NewReader(br)
 		if err != nil {
-			_ = h.Close()
+			_ = done.Close()
 			return nil, nil, err
 		}
-		return gz, h, nil
+		return gz, done, nil
 	}
-	return br, h, nil
+	return br, done, nil
 }
 
 // check reads the whole file before anything is touched: that it unpacks, is
 // complete and holds one database, not commands that would switch to another
 // one halfway. kind is what it is read as when it does not say itself.
-func checkDBFile(ctx context.Context, p, kind string, count *atomic.Int64) (*dbFile, error) {
-	f := &dbFile{path: p}
-	st, err := os.Stat(p)
+func checkDBFile(ctx context.Context, p, kind string, count *atomic.Int64) (_ *dbFile, err error) {
+	// Without O_NONBLOCK a pipe under this name would hang the open.
+	held, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = held.Close()
+		}
+	}()
+	f := &dbFile{path: p, held: held}
+	st, err := held.Stat()
 	if err != nil {
 		return nil, err
 	}
@@ -773,14 +802,8 @@ func checkDBFile(ctx context.Context, p, kind string, count *atomic.Int64) (*dbF
 	}
 	if meta, ok := readMeta(p); ok {
 		f.meta = meta
-		h, err := os.Open(p)
-		if err != nil {
-			return nil, err
-		}
 		sum := sha256.New()
-		_, err = io.Copy(sum, h)
-		_ = h.Close()
-		if err != nil {
+		if _, err = io.Copy(sum, held); err != nil {
 			return nil, err
 		}
 		if hex.EncodeToString(sum.Sum(nil)) != meta.SHA256 {
@@ -905,6 +928,7 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 		if err != nil {
 			return err
 		}
+		defer f.close()
 		if was := m.records()[p]; was != "" && (f.meta == nil || f.meta.SHA256 != was) {
 			return errors.New("this backup is not the file Beacle saved under this name: someone changed it")
 		}
