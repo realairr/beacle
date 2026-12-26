@@ -309,3 +309,11 @@ func TestBackupRecordAndSockets(t *testing.T) {
 		t.Errorf("connect: %q", got)
 	}
 }
+
+func TestForeignName(t *testing.T) {
+	for file, want := range map[string]bool{"file_a.sql.gz": true, "file_a-2.sql.gz": true, "file_a_2026-12-26_1.sql.gz": false, "a.sql.gz": false} {
+		if foreignName(file, "a") != want {
+			t.Errorf("%s: %v", file, !want)
+		}
+	}
+}

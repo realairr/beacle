@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"sync/atomic"
@@ -578,7 +579,7 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A file Beacle did not make stays one AI agents may not restore.
-		if b.File != "file_"+b.Database+".sql.gz" {
+		if !foreignName(b.File, b.Database) {
 			m.record(b.Path, b.SHA256)
 		}
 		in.timer.Stop()
@@ -776,6 +777,16 @@ func (f *dbFile) open() (io.Reader, io.Closer, error) {
 		return gz, done, nil
 	}
 	return br, done, nil
+}
+
+// foreignName says a received file is one Beacle did not make. finishPart adds
+// "-2" and so on to a name that is taken.
+func foreignName(file, db string) bool {
+	rest, ok := strings.CutPrefix(file, "file_"+db)
+	rest, gz := strings.CutSuffix(rest, ".sql.gz")
+	n, numbered := strings.CutPrefix(rest, "-")
+	_, err := strconv.Atoi(n)
+	return ok && gz && (rest == "" || numbered && err == nil)
 }
 
 // check reads the whole file before anything is touched: that it unpacks, is

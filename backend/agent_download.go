@@ -26,6 +26,10 @@ func (s *Server) handleDownloadAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	url := shared.AgentGitHubBinaryURL(arch)
 	if tag := r.URL.Query().Get("tag"); tag != "" {
+		if !shared.ValidReleaseTag(tag) {
+			writeErr(w, http.StatusBadRequest, "not a release tag")
+			return
+		}
 		url = shared.AgentGitHubBinaryURLTag(tag, arch)
 	}
 	w.Header().Set("X-Beacle-Agent-Source", url)
@@ -176,8 +180,11 @@ func fetchGitHubRelease(goarch string) agentRelease {
 func withAgentDigests(body []byte) []byte {
 	req := map[string]any{}
 	_ = json.Unmarshal(body, &req)
+	if req == nil { // the body was "null"
+		req = map[string]any{}
+	}
 	api := shared.AgentGitHubReleaseAPI()
-	if tag, _ := req["tag"].(string); tag != "" {
+	if tag, _ := req["tag"].(string); shared.ValidReleaseTag(tag) {
 		api = shared.AgentGitHubReleaseAPITag(tag)
 	}
 	delete(req, "digests")

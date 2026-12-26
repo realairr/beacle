@@ -112,6 +112,9 @@ func fetchVerified(client *http.Client, src, dst, digest string) (int64, error) 
 // same GitHub asset (the only path that works on IPv6-only hosts —
 // github.com has no AAAA record, so their SYN to GitHub's IPv4 hangs).
 func (u *Updater) Update(tag string, sent map[string]string) (string, error) {
+	if tag != "" && !shared.ValidReleaseTag(tag) {
+		return "", fmt.Errorf("not a release tag: %q", tag)
+	}
 	bin, err := u.binPath()
 	if err != nil {
 		return "", err

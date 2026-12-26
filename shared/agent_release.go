@@ -1,6 +1,10 @@
 package shared
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
 
 // GitHub release that distributes VPS agent binaries (public repo).
 const (
@@ -8,6 +12,14 @@ const (
 	AgentGitHubRepo  = "beacle"
 	AgentReleaseTag  = "agentbeta"
 )
+
+var releaseTag = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
+
+// ValidReleaseTag keeps a tag from leading a download URL out of this
+// repository's releases.
+func ValidReleaseTag(tag string) bool {
+	return releaseTag.MatchString(tag) && !strings.Contains(tag, "..")
+}
 
 // AgentGitHubAssetName returns the release asset for a Go GOARCH value.
 func AgentGitHubAssetName(goarch string) string {

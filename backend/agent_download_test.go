@@ -54,3 +54,11 @@ func TestHandleDownloadAgentRedirectsByDefault(t *testing.T) {
 		t.Errorf("redirect to %q, want the arm64 asset", loc)
 	}
 }
+
+func TestDownloadAgentTag(t *testing.T) {
+	rec := httptest.NewRecorder()
+	(&Server{}).handleDownloadAgent(rec, httptest.NewRequest(http.MethodGet, "/download/agent?proxy=1&tag=../../../../a/b/releases/download/c", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatal(rec.Code)
+	}
+}
