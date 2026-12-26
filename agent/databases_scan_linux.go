@@ -35,6 +35,7 @@ type sqlScan struct {
 	noEscape bool            // MySQL's NO_BACKSLASH_ESCAPES
 	saved    map[string]bool // noEscape as a dump put it aside
 	modeVar  bool            // the statement names one of those variables
+	oddVar   bool            // and spells it as no dump does
 	escaped  bool            // the last string was E'', which goes on after a newline
 	newline  bool
 	depth    int  // PostgreSQL: open parentheses, where ";" ends nothing
@@ -329,7 +330,8 @@ func sqlCut(err error) error {
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
 	opens, long, modeVar := s.opens, len(s.stmt) >= sqlKeep, s.modeVar
-	s.modeVar = false
+	oddVar := s.oddVar
+	s.modeVar, s.oddVar = false, false
 	s.stmt, s.last, s.depth, s.opens = s.stmt[:0], [2]byte{}, 0, 0
 	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
@@ -376,7 +378,7 @@ func (s *sqlScan) end() error {
 		// Only a dump's own SET may touch what sql_mode is restored from.
 		// A procedure or event does not run while the file is loaded, and
 		// CALL is refused. It is no sandbox: what a trigger calls is not seen.
-		case modeVar && !set && !myLater.Match(myQuotes.ReplaceAll(q, []byte("n"))):
+		case (modeVar && !set || oddVar) && !myLater.Match(myQuotes.ReplaceAll(q, []byte("n"))):
 			return foreign()
 		// Past sqlKeep a list of tables or settings would go unread.
 		case long && (set || bytes.EqualFold(q[:4], []byte("DROP")) || bytes.EqualFold(q[:4], []byte("RENA"))):
@@ -440,12 +442,13 @@ func (s *sqlScan) variable() {
 		quote, b = b[0], b[1:]
 	}
 	var name []rune
+	odd := false
 	for len(b) > 0 && len(name) < 20 {
 		if quote == 0 && !inWord(b[0]) || quote != 0 && b[0] == quote {
 			break
 		}
 		if b[0] == '\\' && quote != 0 && quote != '`' && len(b) > 1 {
-			b = b[1:]
+			b, odd = b[1:], true
 		}
 		r, n := utf8.DecodeRune(b)
 		name, b = append(name, unicode.ToLower(r)), b[n:]
@@ -458,6 +461,7 @@ func (s *sqlScan) variable() {
 			return i < len(name) && name[i] < 0x80 && name[i] != rune(want[i])
 		}) {
 			s.modeVar = true
+			s.oddVar = s.oddVar || odd || slices.ContainsFunc(name, func(r rune) bool { return r >= 0x80 })
 		}
 	}
 }

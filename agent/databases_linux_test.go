@@ -114,6 +114,7 @@ func TestCheckDBFile(t *testing.T) {
 		"mode slash":  "CREATE TABLE z AS SELECT @'\\saved_sql_mode':='x';\n",
 		"mode slash2": "CREATE TABLE z AS SELECT @\"saved_sq\\l_mode\":='x';\n",
 		"mode trig":   "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET @saved_sql_mode='x';\n",
+		"mode set":    "SET @saved_sq\u013a_mode:='x';\n",
 		"membership":  pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
 		"role note":   pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
 	} {
