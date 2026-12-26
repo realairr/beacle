@@ -98,6 +98,8 @@ func TestCheckDBFile(t *testing.T) {
 		"lo export":   pgHead + "SELECT pg_catalog.lo_export(1, '/tmp/x');\n" + pgTail,
 		"second call": pgHead + "SELECT pg_catalog.setval('s', 1), pg_catalog.lo_export(1, '/tmp/x');\n" + pgTail,
 		"atomic arg":  pgHead + "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\nCOPY t TO '/tmp/x';\n" + pgTail,
+		"long drop":   "DROP TABLE a," + strings.Repeat(" ", 200<<10) + "mysql.user;\n",
+		"mode second": "SET @a=1, sql_mode='NO_BACKSLASH_ESCAPES';\nSET @b='x\\', GLOBAL general_log=1, @c='';\n",
 		"membership":  pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
 		"role note":   pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
 	} {

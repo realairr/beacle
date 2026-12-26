@@ -576,7 +576,10 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		m.record(b.Path, b.SHA256)
+		// A file Beacle did not make stays one AI agents may not restore.
+		if !strings.HasPrefix(b.File, "file_") {
+			m.record(b.Path, b.SHA256)
+		}
 		in.timer.Stop()
 		in.f = nil
 		m.forget(token)
@@ -870,7 +873,7 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 		return none, err
 	}
 	if req.OwnOnly {
-		if b, err := m.stored(p); err != nil || m.records()[p] != b.SHA256 {
+		if b, err := m.stored(p); err != nil || b.SHA256 == "" || m.records()[p] != b.SHA256 {
 			return none, errors.New("AI agents restore only backups made and recorded by this version of Beacle; restore this file in the app")
 		}
 	}

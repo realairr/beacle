@@ -96,7 +96,7 @@ var (
 
 	myWholeDB = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
 	myServer  = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
-	mySQLMode = regexp.MustCompile(`(?i)^SET\s+(?:SESSION\s+)?(?:@@)?(?:SESSION\.)?sql_mode\b`)
+	mySQLMode = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:(?:SESSION|LOCAL)(?:\s*\.\s*|\s+))?sql_mode\s*:?=`)
 	// What a statement changes, when that is written with its database.
 	myTarget = regexp.MustCompile("(?i)^(?:INSERT|REPLACE|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|RENAME)\\s+" +
 		"(?:(?:DEFINER\\s*=\\s*(?:" + myAnyName + "\\s*@\\s*" + myAnyName + "|CURRENT_USER(?:\\(\\))?)|ALGORITHM\\s*=\\s*\\w+|SQL\\s+SECURITY\\s+\\w+|" +
@@ -318,7 +318,7 @@ func sqlCut(err error) error {
 // end looks at one whole statement.
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
-	opens := s.opens
+	opens, long := s.opens, len(s.stmt) >= sqlKeep
 	s.stmt, s.last, s.depth, s.opens = s.stmt[:0], [2]byte{}, 0, 0
 	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
@@ -336,9 +336,6 @@ func (s *sqlScan) end() error {
 	case server.Match(bare):
 		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	case s.my:
-		if mySQLMode.Match(q) {
-			s.noEscape = bytes.Contains(bytes.ToUpper(q), []byte("NO_BACKSLASH_ESCAPES"))
-		}
 		// What is in quotes is data. Only the start of a long INSERT matters.
 		head := q
 		insert := len(q) > 6 && (bytes.EqualFold(q[:6], []byte("INSERT")) || bytes.EqualFold(q[:6], []byte("REPLAC")))
@@ -353,7 +350,13 @@ func (s *sqlScan) end() error {
 			}
 			head = quotes.ReplaceAll(head, []byte("0"))
 		}
+		if set && mySQLMode.Match(head) {
+			s.noEscape = bytes.Contains(bytes.ToUpper(q), []byte("NO_BACKSLASH_ESCAPES"))
+		}
 		switch {
+		// Past sqlKeep a list of tables or settings would go unread.
+		case long && (set || bytes.EqualFold(q[:4], []byte("DROP")) || bytes.EqualFold(q[:4], []byte("RENA"))):
+			return foreign()
 		case !myDumped.Match(q) || insert && myFromSelect.Match(head):
 			return foreign()
 		case set && mySetsServer.Match(head):
