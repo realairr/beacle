@@ -111,6 +111,9 @@ func TestCheckDBFile(t *testing.T) {
 		"mode into":   "CREATE TABLE z AS SELECT 'x' INTO @`OLD_SQL_MODE`;\n",
 		"mode far":    "CREATE TABLE z AS SELECT " + strings.Repeat(" ", 200<<10) + "@saved_sql_mode:='x';\n",
 		"mode accent": "CREATE TABLE z AS SELECT @s\u00e1ved_sql_mode:='x';\n",
+		"mode slash":  "CREATE TABLE z AS SELECT @'\\saved_sql_mode':='x';\n",
+		"mode slash2": "CREATE TABLE z AS SELECT @\"saved_sq\\l_mode\":='x';\n",
+		"mode trig":   "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET @saved_sql_mode='x';\n",
 		"membership":  pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
 		"role note":   pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
 	} {
@@ -142,6 +145,8 @@ func TestCheckDBFile(t *testing.T) {
 			"SELECT * FROM pg_catalog.pg_restore_relation_stats('version', 1);\n" + pgTail,
 		shared.DBMySQL: "-- MySQL dump\nSET @saved_cs_client = @@character_set_client;\nSET @@SESSION.SQL_LOG_BIN= 0;\nDROP TABLE IF EXISTS `with`;\n" +
 			"LOCK TABLES `with` WRITE;\nINSERT INTO `with` VALUES ('SET GLOBAL x=1');\nINSERT INTO `my-select` (`a`) VALUES (1);\nSET @a = ', GLOBAL x = 1';\nUNLOCK TABLES;\n" +
+			"DELIMITER ;;\n/*!50003 CREATE*/ /*!50020 DEFINER=`root`@`%`*/ /*!50003 PROCEDURE `p`()\nBEGIN SET @ilość=1; SET @old_sql_mode=@@sql_mode; END */;;\n" +
+			"/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`%`*/ /*!50003 TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW SET @użytkownik=1, @old_sql_mode_x=2 */;;\nDELIMITER ;\n" +
 			"SELECT SETVAL(`seq`, 2, 0);\nDO SETVAL(`seq`, 1001, 0);\nDO SETVAL(`s(2) ``x)`, -5, 1, 2);\n" +
 			"/*!80002 ANALYZE TABLE `o``d d` UPDATE HISTOGRAM ON `to tal` WITH 100 BUCKETS */;\n-- Dump completed\n",
 	} {

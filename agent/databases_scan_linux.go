@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"beacle/shared"
 )
@@ -99,7 +101,7 @@ var (
 	myWholeDB   = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
 	myServer    = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
 	myModeSet   = regexp.MustCompile(`^(?:@@)?(?:(?:session|local)(?:\s*\.\s*|\s+))?sql_mode\s*:?=\s*(\?|@(?:old|saved)_sql_mode)$`)
-	myModeName  = regexp.MustCompile(`(?i)^(?:old|saved)_sql_mode`)
+	myLater     = regexp.MustCompile(`(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:PROCEDURE|EVENT)\b`)
 	myModeSaved = regexp.MustCompile(`^(@(?:old|saved)_sql_mode)\s*:?=\s*@@(?:session\.)?sql_mode$`)
 	// What a statement changes, when that is written with its database.
 	myTarget = regexp.MustCompile("(?i)^(?:INSERT|REPLACE|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|RENAME)\\s+" +
@@ -372,7 +374,9 @@ func (s *sqlScan) end() error {
 		}
 		switch {
 		// Only a dump's own SET may touch what sql_mode is restored from.
-		case modeVar && !set:
+		// A procedure or event does not run while the file is loaded, and
+		// CALL is refused. It is no sandbox: what a trigger calls is not seen.
+		case modeVar && !set && !myLater.Match(myQuotes.ReplaceAll(q, []byte("n"))):
 			return foreign()
 		// Past sqlKeep a list of tables or settings would go unread.
 		case long && (set || bytes.EqualFold(q[:4], []byte("DROP")) || bytes.EqualFold(q[:4], []byte("RENA"))):
@@ -426,22 +430,36 @@ func (s *sqlScan) end() error {
 	return nil
 }
 
-// variable looks at the name after "@", wherever the statement is cut. MySQL
-// takes an accented letter for the plain one in a name, so such a name counts
-// too.
+// variable looks at the name after "@", wherever the statement is cut. It is
+// read as the server reads it: in quotes a backslash goes, and an accented
+// letter can stand for the plain one, so such a letter matches any.
 func (s *sqlScan) variable() {
-	b, _ := s.br.Peek(20)
+	b, _ := s.br.Peek(160)
+	var quote byte
 	if len(b) > 0 && (b[0] == '`' || b[0] == '\'' || b[0] == '"') {
-		b = b[1:]
+		quote, b = b[0], b[1:]
 	}
-	n := 0
-	for n < len(b) && inWord(b[n]) {
-		if b[n] >= 0x80 {
+	var name []rune
+	for len(b) > 0 && len(name) < 20 {
+		if quote == 0 && !inWord(b[0]) || quote != 0 && b[0] == quote {
+			break
+		}
+		if b[0] == '\\' && quote != 0 && quote != '`' && len(b) > 1 {
+			b = b[1:]
+		}
+		r, n := utf8.DecodeRune(b)
+		name, b = append(name, unicode.ToLower(r)), b[n:]
+	}
+	for len(name) > 0 && name[len(name)-1] == ' ' {
+		name = name[:len(name)-1]
+	}
+	for _, want := range []string{"old_sql_mode", "saved_sql_mode"} {
+		if len(name) == len(want) && !slices.ContainsFunc([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, func(i int) bool {
+			return i < len(name) && name[i] < 0x80 && name[i] != rune(want[i])
+		}) {
 			s.modeVar = true
 		}
-		n++
 	}
-	s.modeVar = s.modeVar || myModeName.Match(b[:n])
 }
 
 // sqlMode follows sql_mode, which decides where a text ends. It takes only a
