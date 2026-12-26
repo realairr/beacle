@@ -204,6 +204,7 @@ class _ServerPageState<T> extends State<ServerPage<T>> {
 /// Whose address this is, as far as Beacle knows: one of your servers, a
 /// private network, or somebody on the internet.
 (String, bool mine) whoIs(BuildContext context, String address) {
+  if (address.isEmpty) return ('?', false); // many servers have an empty field too
   final v = context
       .read<AppState>()
       .vpsList
