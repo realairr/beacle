@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +105,27 @@ box:!:1:0:9:7:::`, "sudo:x:27:deploy\ndocker:x:999:box,deploy", now)
 	}
 	if !got["deploy"].password || got["ops"].password || got["root"].password || !got["gone"].locked || got["deploy"].locked {
 		t.Fatalf("%+v", list)
+	}
+}
+
+func TestSudoReadsLikeSudo(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Mkdir(filepath.Join(dir, "d"), 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "d", "ana"), []byte("ana ALL=(ALL) NOPASSWD: ALL\n"), 0o600)
+	main := filepath.Join(dir, "sudoers")
+	for text, want := range map[string]bool{
+		"":                                       false, // nothing includes the folder
+		"@includedir d\n":                        true,
+		"#includedir " + dir + "/d\n":            true,
+		"@includedir d\nana ALL=(ALL) !ALL\n":    false,
+		"ana ALL=(ALL) !ALL\n@includedir d\n":    true,
+		"@includedir d\nana ALL=(ALL) ALL\n":     false, // now it asks for a password she has not got
+		"@includedir d\nana ALL=(ALL) /bin/ls\n": true,
+	} {
+		_ = os.WriteFile(main, []byte(text), 0o600)
+		if got := fullSudo(sudoersText(main, 0), "ana", nil, false); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
 	}
 }
 

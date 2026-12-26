@@ -32,7 +32,7 @@
   after it runs.
 - **SSH logins** — an address that a user name or certificate could have
   planted is not named. The last-administrator guard counts only accounts
-  that can become root for anything.
+  that can become root for anything, reading sudoers in the order sudo does.
 - **Database files** — a restore now takes only the statements `pg_dump`,
   `mysqldump` and `mariadb-dump` write, and notices a second database in a
   list. A hand-written script with `DO`, `UPDATE` or `SELECT` is refused. A
@@ -68,6 +68,8 @@
   (`OpenSSH`) are recognised as SSH, and the port of a live SSH session is
   protected even when sshd does not listen on the port in its config.
 
+- **Agent stopped by a space** — a request with an escaped space in a name
+  crashed the agent.
 - **Servers at 1280 px** — the disk and network panels no longer overflow;
   the detail panels go two per row in narrow windows.
 

@@ -359,7 +359,15 @@ func proxyStatus(c *mcpCallCtx) (string, error) {
 	return string(b), err
 }
 
-var urlPassword = regexp.MustCompile(`//[^/@\s]+@`)
+var (
+	// A password can hold "@" and "/", so everything up to the last "@" goes.
+	urlPassword = regexp.MustCompile(`(//)[^\s"]*@|[^\s/"':=]+:[^/\s"'][^\s"']*@`)
+	urlSecret   = regexp.MustCompile(`(?i)([?&][\w.-]*(?:token|key|secret|pass|auth|sig)[\w.-]*=)[^&\s"]+`)
+)
+
+func scrubURL(s string) string {
+	return urlSecret.ReplaceAllString(urlPassword.ReplaceAllString(s, "$1"), "${1}***")
+}
 
 func dropProxySecrets(v any) {
 	switch x := v.(type) {
@@ -369,12 +377,15 @@ func dropProxySecrets(v any) {
 		}
 		for k, child := range x {
 			if s, ok := child.(string); ok {
-				x[k] = urlPassword.ReplaceAllString(s, "//")
+				x[k] = scrubURL(s)
 			}
 			dropProxySecrets(child)
 		}
 	case []any:
-		for _, child := range x {
+		for i, child := range x {
+			if s, ok := child.(string); ok {
+				x[i] = scrubURL(s)
+			}
 			dropProxySecrets(child)
 		}
 	}

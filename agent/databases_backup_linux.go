@@ -428,6 +428,9 @@ func (m *dbManager) records() map[string]string {
 	out := map[string]string{}
 	b, _ := os.ReadFile(m.recordsFile())
 	_ = json.Unmarshal(b, &out)
+	if out == nil { // the file says "null"
+		out = map[string]string{}
+	}
 	return out
 }
 
@@ -868,7 +871,7 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 	}
 	if req.OwnOnly {
 		if b, err := m.stored(p); err != nil || m.records()[p] != b.SHA256 {
-			return none, errors.New("only backups Beacle made can be restored this way; restore other files in the app")
+			return none, errors.New("AI agents restore only backups made and recorded by this version of Beacle; restore this file in the app")
 		}
 	}
 	d, err := m.detail(e)

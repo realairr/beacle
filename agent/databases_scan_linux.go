@@ -35,6 +35,7 @@ type sqlScan struct {
 	newline  bool
 	depth    int  // PostgreSQL: open parentheses, where ";" ends nothing
 	atomic   bool // inside a BEGIN ATOMIC function body
+	opens    int  // PostgreSQL: how many parentheses the statement opened
 
 	complete bool // the closing line of a dump was there
 	roles    map[string]bool
@@ -67,25 +68,34 @@ var (
 
 	// What pg_dump writes. Anything else was put there by hand.
 	pgDumped = regexp.MustCompile(`(?i)^(?:(?:SET|RESET|CREATE|ALTER|COMMENT|GRANT|REVOKE|DROP|INSERT|BEGIN|COMMIT|START\s+TRANSACTION|SECURITY\s+LABEL|REFRESH\s+MATERIALIZED\s+VIEW)\b|` +
-		`SELECT\s+(?:\*\s+FROM\s+)?pg_catalog\.(?:set_config|setval|lo_\w+|lowrite|pg_restore_\w+)\s*\()`)
+		`SELECT\s+(?:\*\s+FROM\s+)?pg_catalog\.(?:set_config|setval|lo_(?:create|open|close|unlink)|lowrite|pg_restore_\w+)\s*\()`)
 	pgAtomic = regexp.MustCompile(`(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b.*\bBEGIN\s+ATOMIC\b`)
 	pgNoBody = regexp.MustCompile(`(?i)\bBEGIN\s+ATOMIC\s+END$`)
+	pgParens = regexp.MustCompile(`\([^()]*\)`)
 	// Accounts belong to the whole server; a user mapping does not.
-	pgAccounts    = regexp.MustCompile(`(?i)^(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|GROUP|TABLESPACE)\b`)
+	pgAccounts = regexp.MustCompile(`(?i)^(?:(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|GROUP|TABLESPACE)|COMMENT\s+ON\s+(?:ROLE|TABLESPACE))\b`)
+	// pg_dump grants rights ON something, never membership of a role.
+	pgGrantStmt   = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE)\b`)
+	pgOn          = regexp.MustCompile(`(?i)\bON\b`)
 	pgUserMapping = regexp.MustCompile(`(?i)^(?:CREATE|ALTER|DROP)\s+USER\s+MAPPING\b`)
 
-	// What mysqldump, mariadb-dump and phpMyAdmin write.
-	myDumped     = regexp.MustCompile(`(?i)^(?:(?:SET|DROP|CREATE|ALTER|INSERT|REPLACE|COMMIT|BEGIN|TRUNCATE|START\s+TRANSACTION|LOCK\s+TABLES|UNLOCK\s+TABLES|RENAME\s+TABLE)\b|SELECT\s+SETVAL\s*\(|DO\s+SETVAL\s*\([^()]*\)$)`) // mariadb-dump's sequences
-	myText       = regexp.MustCompile(`'(?:[^'\\]|\\.)*'`)
-	myQuotedName = regexp.MustCompile("`(?:[^`]|``)*`")
+	// What mysqldump, mariadb-dump and phpMyAdmin write. The last two are
+	// histograms of mysqldump and sequences of mariadb-dump.
+	myDumped = regexp.MustCompile("(?i)^(?:(?:SET|DROP|CREATE|ALTER|INSERT|REPLACE|COMMIT|BEGIN|TRUNCATE|START\\s+TRANSACTION|LOCK\\s+TABLES|UNLOCK\\s+TABLES|RENAME\\s+TABLE)\\b|" +
+		"ANALYZE\\s+TABLE\\s+" + myAnyName + "\\s+UPDATE\\s+HISTOGRAM\\s+ON\\s+" + myAnyName + "\\s+WITH\\s+\\d+\\s+BUCKETS$|" +
+		"(?:SELECT|DO)\\s+SETVAL\\s*\\(\\s*(?:" + myAnyName + "\\s*\\.\\s*)?" + myAnyName + "(?:\\s*,\\s*-?\\d+){1,3}\\s*\\)$)")
+	// Everything in quotes, leftmost first, so a quote inside another kind of
+	// quotes does not start a text.
+	myQuotes      = regexp.MustCompile("'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"|`(?:[^`]|``)*`")
+	myPlainQuotes = regexp.MustCompile("'[^']*'|\"[^\"]*\"|`(?:[^`]|``)*`") // with NO_BACKSLASH_ESCAPES
 	// Changing a setting of the server; reading one is fine.
-	mySetsServer = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:GLOBAL|PERSIST|PERSIST_ONLY)(?:\s+|\.)[\w.]+\s*:?=`)
+	mySetsServer = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:GLOBAL|PERSIST|PERSIST_ONLY)(?:\s*\.\s*|\s+)\w+(?:\s*\.\s*\w+)*\s*:?=`)
 	myFromSelect = regexp.MustCompile("(?i)^(?:INSERT|REPLACE)\\b[^'\"(]*(?:\\([^'\")]*\\))?\\s*(?:SELECT|WITH)\\b")
 	// Each name, with the database in front of it when it has one.
 	myNames = regexp.MustCompile("(" + myAnyName + ")(\\s*\\.\\s*" + myAnyName + ")?")
 
 	myWholeDB = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
-	myServer  = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE))\b`)
+	myServer  = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
 	mySQLMode = regexp.MustCompile(`(?i)^SET\s+(?:SESSION\s+)?(?:@@)?(?:SESSION\.)?sql_mode\b`)
 	// What a statement changes, when that is written with its database.
 	myTarget = regexp.MustCompile("(?i)^(?:INSERT|REPLACE|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|RENAME)\\s+" +
@@ -196,6 +206,7 @@ func (s *sqlScan) run(ctx context.Context) error {
 		default:
 			if !s.my && c == '(' {
 				s.depth++
+				s.opens++
 			} else if c == ')' && s.depth > 0 {
 				s.depth--
 			}
@@ -307,7 +318,8 @@ func sqlCut(err error) error {
 // end looks at one whole statement.
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
-	s.stmt, s.last, s.depth = s.stmt[:0], [2]byte{}, 0
+	opens := s.opens
+	s.stmt, s.last, s.depth, s.opens = s.stmt[:0], [2]byte{}, 0, 0
 	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
 		whole, server = myWholeDB, myServer
@@ -335,7 +347,11 @@ func (s *sqlScan) end() error {
 		}
 		set := len(q) > 3 && bytes.EqualFold(q[:3], []byte("SET"))
 		if insert || set {
-			head = myQuotedName.ReplaceAll(myText.ReplaceAll(head, []byte("0")), []byte("n"))
+			quotes := myQuotes
+			if s.noEscape {
+				quotes = myPlainQuotes
+			}
+			head = quotes.ReplaceAll(head, []byte("0"))
 		}
 		switch {
 		case !myDumped.Match(q) || insert && myFromSelect.Match(head):
@@ -360,13 +376,19 @@ func (s *sqlScan) end() error {
 		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
 	case pgCopyIn.Match(bare):
 		return s.copyData()
-	case !pgDumped.Match(q):
+	case !pgDumped.Match(q) || opens > 1 && bytes.EqualFold(q[:min(len(q), 6)], []byte("SELECT")):
+		// A dump's SELECT is one call with plain values.
 		return foreign()
-	case pgAccounts.Match(q) && !pgUserMapping.Match(q):
+	case pgAccounts.Match(q) && !pgUserMapping.Match(q) || pgGrantStmt.Match(q) && !pgOn.Match(pgQuoted.ReplaceAll(q, []byte(`q`))):
 		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	default:
 		if pgAtomic.Match(q) {
 			bare = pgQuoted.ReplaceAll(q, []byte(`q`))
+			// A column or argument can be called "begin atomic" too; the
+			// body is outside all parentheses.
+			for pgParens.Match(bare) {
+				bare = pgParens.ReplaceAll(bare, nil)
+			}
 			s.atomic = pgAtomic.Match(bare) && !pgNoBody.Match(bare)
 		}
 		for _, re := range []*regexp.Regexp{pgForRole, pgRoleStmt} {

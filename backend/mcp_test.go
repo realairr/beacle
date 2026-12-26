@@ -262,7 +262,7 @@ func TestMCPRunCommandAndItsLog(t *testing.T) {
 
 func TestMCPReadAccessSeesNoProxySecrets(t *testing.T) {
 	r := newMCPRig(t, func(shared.AgentCommand) (int, string) {
-		return 200, `{"sites":[{"domain":"a.example","upstream":"http://u:pw-secret@10.0.0.2","raw_config":"basicauth pw-secret","basic_auth_hash":"pw-secret","headers":{"Authorization":"pw-secret"},"extra":{"x":"pw-secret"}}]}`
+		return 200, `{"sites":[{"domain":"a.example","upstream":"http://u:pw-secret@10.0.0.2","raw_config":"basicauth pw-secret","basic_auth_hash":"pw-secret","headers":{"Authorization":"pw-secret"},"extra":{"x":"pw-secret"},"more":["http://u:a@pw-secret@h","u:pw/pw-secret@h:80","https://h/x?api_key=pw-secret&a=1"]}]}`
 	})
 	r.allow(mcpRead)
 	if out, bad := r.call("proxy_status", map[string]any{"server": "web-1"}); bad || strings.Contains(out, "pw-secret") || !strings.Contains(out, "a.example") {

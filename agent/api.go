@@ -846,14 +846,15 @@ func (s *APIServer) Routes() http.Handler {
 // tunnel). The backend never connects to the agent; commands arrive over WS.
 func (s *APIServer) Dispatch(method, pathWithQuery string, body []byte) (int, []byte) {
 	u, err := url.Parse(pathWithQuery)
-	if err != nil {
+	// NewRequest below panics on what is not a path, a space included.
+	if err != nil || !strings.HasPrefix(u.Path, "/") {
 		b, _ := json.Marshal(shared.APIError{Error: "bad path"})
 		return http.StatusBadRequest, b
 	}
 	// Important: never pass a typed-nil *bytes.Reader to httptest.NewRequest.
 	// bytes.NewReader(nil) is safe and yields a reader with length 0.
 	bodyReader := bytes.NewReader(body)
-	req := httptest.NewRequest(method, u.Path, bodyReader)
+	req := httptest.NewRequest(method, u.EscapedPath(), bodyReader)
 	if u.RawQuery != "" {
 		req.URL.RawQuery = u.RawQuery
 	}

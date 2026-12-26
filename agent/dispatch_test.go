@@ -63,3 +63,13 @@ func TestUnknownRouteResultReachesThePanel(t *testing.T) {
 		t.Fatalf("json body changed: %s", msg.Result.Body)
 	}
 }
+
+// An escaped space in a name used to panic, which took the agent down.
+func TestDispatchTakesOddPaths(t *testing.T) {
+	s := &APIServer{cfg: &Config{Token: "t"}}
+	for _, path := range []string{"/api/nope/a%20b", "/api/nope/a b", "nope", ""} {
+		if code, _ := s.Dispatch("GET", path, nil); code != 404 && code != 400 {
+			t.Errorf("%q: %d", path, code)
+		}
+	}
+}

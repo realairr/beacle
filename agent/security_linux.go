@@ -508,7 +508,7 @@ func accounts() []account {
 	shadow, _ := os.ReadFile("/etc/shadow")
 	group, _ := os.ReadFile("/etc/group")
 	list := parseAccounts(string(passwd), string(shadow), string(group), time.Now())
-	rules := sudoersText()
+	rules := sudoersText("/etc/sudoers", 0)
 	for i := range list {
 		a := &list[i]
 		a.full = a.uid == 0 || fullSudo(rules, a.name, a.groups, a.password)
@@ -596,18 +596,35 @@ func parseAccounts(passwd, shadow, group string, now time.Time) []account {
 	return out
 }
 
-// sudoersText is what sudo reads. Like sudo it skips files in sudoers.d with a
-// dot in the name or a trailing "~".
-func sudoersText() string {
-	files, _ := filepath.Glob("/etc/sudoers.d/*")
-	files = slices.DeleteFunc(files, func(f string) bool {
-		return strings.Contains(filepath.Base(f), ".") || strings.HasSuffix(f, "~")
-	})
+var sudoIncludeRe = regexp.MustCompile(`^\s*[@#]include(dir)?\s+(\S+)\s*$`)
+
+// sudoersText is what sudo reads, in the order it reads it: an included file
+// stands where the line naming it is, and one nothing includes does not count.
+// Like sudo it skips files in an included folder with a dot in the name or a
+// trailing "~".
+func sudoersText(file string, depth int) string {
+	b, _ := os.ReadFile(file)
 	var out strings.Builder
-	for _, f := range append(files, "/etc/sudoers") {
-		b, _ := os.ReadFile(f)
-		out.Write(b)
-		out.WriteByte('\n')
+	for _, l := range strings.Split(string(b), "\n") {
+		m := sudoIncludeRe.FindStringSubmatch(l)
+		if m == nil || depth > 8 {
+			out.WriteString(l + "\n")
+			continue
+		}
+		target := m[2]
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(file), target)
+		}
+		files := []string{target}
+		if m[1] != "" {
+			files, _ = filepath.Glob(target + "/*")
+			files = slices.DeleteFunc(files, func(f string) bool {
+				return strings.Contains(filepath.Base(f), ".") || strings.HasSuffix(f, "~")
+			})
+		}
+		for _, f := range files {
+			out.WriteString(sudoersText(f, depth+1))
+		}
 	}
 	return out.String()
 }
@@ -627,19 +644,26 @@ var fullSudoRe = regexp.MustCompile(`^\s*(\S+)\s+ALL\s*=\s*(?:\(\s*(?:ALL|root)\
 
 // fullSudo reports whether the account can become root for anything. Aliases,
 // lists of commands, and a password the account does not have count as no:
-// the guard that keeps a way in would rather refuse.
+// the guard that keeps a way in would rather refuse. Like sudo, a later line
+// beats an earlier one.
 func fullSudo(rules, name string, groups []string, password bool) bool {
+	full := false
 	for _, l := range strings.Split(rules, "\n") {
-		m := fullSudoRe.FindStringSubmatch(l)
-		if m == nil {
+		f := strings.Fields(l)
+		if len(f) < 2 || !strings.Contains(l, "=") {
 			continue
 		}
-		group, isGroup := strings.CutPrefix(m[1], "%")
-		if (m[1] == name || isGroup && slices.Contains(groups, group)) && (password || strings.Contains(m[2], "NOPASSWD")) {
-			return true
+		group, isGroup := strings.CutPrefix(f[0], "%")
+		if f[0] != "ALL" && f[0] != name && !(isGroup && slices.Contains(groups, group)) {
+			continue
+		}
+		if m := fullSudoRe.FindStringSubmatch(l); m != nil && f[0] != "ALL" {
+			full = password || strings.Contains(m[2], "NOPASSWD")
+		} else if strings.Contains(l, "!") {
+			full = false // something is taken away again
 		}
 	}
-	return false
+	return full
 }
 
 // asUser runs a command with the account's own rights. Its home belongs to
