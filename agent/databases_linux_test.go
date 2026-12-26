@@ -107,6 +107,10 @@ func TestCheckDBFile(t *testing.T) {
 		"mode fake":   "SET @saved_sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\n",
 		"mode quoted": "SET @'saved_sql_mode'='x';\n",
 		"mode kept":   "SET sql_mode='NO_BACKSLASH_ESCAPES';\nSET @saved_sql_mode=@@sql_mode;\nSET sql_mode=@saved_sql_mode;\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
+		"mode select": "CREATE TABLE z AS SELECT @saved_sql_mode:=CONCAT('NO_BACKSLASH','_ESCAPES') x;\n",
+		"mode into":   "CREATE TABLE z AS SELECT 'x' INTO @`OLD_SQL_MODE`;\n",
+		"mode far":    "CREATE TABLE z AS SELECT " + strings.Repeat(" ", 200<<10) + "@saved_sql_mode:='x';\n",
+		"mode accent": "CREATE TABLE z AS SELECT @s\u00e1ved_sql_mode:='x';\n",
 		"membership":  pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
 		"role note":   pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
 	} {

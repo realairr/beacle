@@ -32,6 +32,7 @@ type sqlScan struct {
 	delim    []byte
 	noEscape bool            // MySQL's NO_BACKSLASH_ESCAPES
 	saved    map[string]bool // noEscape as a dump put it aside
+	modeVar  bool            // the statement names one of those variables
 	escaped  bool            // the last string was E'', which goes on after a newline
 	newline  bool
 	depth    int  // PostgreSQL: open parentheses, where ";" ends nothing
@@ -98,6 +99,7 @@ var (
 	myWholeDB   = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
 	myServer    = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
 	myModeSet   = regexp.MustCompile(`^(?:@@)?(?:(?:session|local)(?:\s*\.\s*|\s+))?sql_mode\s*:?=\s*(\?|@(?:old|saved)_sql_mode)$`)
+	myModeName  = regexp.MustCompile(`(?i)^(?:old|saved)_sql_mode`)
 	myModeSaved = regexp.MustCompile(`^(@(?:old|saved)_sql_mode)\s*:?=\s*@@(?:session\.)?sql_mode$`)
 	// What a statement changes, when that is written with its database.
 	myTarget = regexp.MustCompile("(?i)^(?:INSERT|REPLACE|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|RENAME)\\s+" +
@@ -206,6 +208,9 @@ func (s *sqlScan) run(ctx context.Context) error {
 			if l, err = s.line(); err == nil && (len(s.stmt) > 0 || !pgRestrict.Match(l)) {
 				err = errors.New("this file holds a command for the psql program (" + shortSQL(l) + "), not only SQL; make it again with pg_dump, without -C")
 			}
+		case s.my && c == '@' && !s.next("@"):
+			s.variable()
+			s.keep(c)
 		default:
 			if !s.my && c == '(' {
 				s.depth++
@@ -321,7 +326,8 @@ func sqlCut(err error) error {
 // end looks at one whole statement.
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
-	opens, long := s.opens, len(s.stmt) >= sqlKeep
+	opens, long, modeVar := s.opens, len(s.stmt) >= sqlKeep, s.modeVar
+	s.modeVar = false
 	s.stmt, s.last, s.depth, s.opens = s.stmt[:0], [2]byte{}, 0, 0
 	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
@@ -365,6 +371,9 @@ func (s *sqlScan) end() error {
 			return errors.New("this file sets sql_mode in a way dumps do not (" + shortSQL(q) + "), so it cannot be checked")
 		}
 		switch {
+		// Only a dump's own SET may touch what sql_mode is restored from.
+		case modeVar && !set:
+			return foreign()
 		// Past sqlKeep a list of tables or settings would go unread.
 		case long && (set || bytes.EqualFold(q[:4], []byte("DROP")) || bytes.EqualFold(q[:4], []byte("RENA"))):
 			return foreign()
@@ -415,6 +424,24 @@ func (s *sqlScan) end() error {
 		}
 	}
 	return nil
+}
+
+// variable looks at the name after "@", wherever the statement is cut. MySQL
+// takes an accented letter for the plain one in a name, so such a name counts
+// too.
+func (s *sqlScan) variable() {
+	b, _ := s.br.Peek(20)
+	if len(b) > 0 && (b[0] == '`' || b[0] == '\'' || b[0] == '"') {
+		b = b[1:]
+	}
+	n := 0
+	for n < len(b) && inWord(b[n]) {
+		if b[n] >= 0x80 {
+			s.modeVar = true
+		}
+		n++
+	}
+	s.modeVar = s.modeVar || myModeName.Match(b[:n])
 }
 
 // sqlMode follows sql_mode, which decides where a text ends. It takes only a
