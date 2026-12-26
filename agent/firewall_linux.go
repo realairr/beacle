@@ -531,22 +531,19 @@ func ufwStatus(st *shared.FirewallStatus) error {
 			}
 		}
 	}
-	cols := regexp.MustCompile(`\s{2,}`)
+	// Not by columns: after a long address one space is all that is left.
+	columns := regexp.MustCompile(`^(.+?)\s+((?:ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?)\s+(.+)$`)
 	for _, l := range lines {
 		m := ufwNumRe.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
 		rest := strings.TrimSpace(l[len(m[0]):])
-		parts := cols.Split(rest, 3)
-		if len(parts) < 3 {
-			parts = strings.Fields(rest)
-			if len(parts) < 3 {
-				continue
-			}
-			parts = []string{parts[0], strings.Join(parts[1:len(parts)-1], " "), parts[len(parts)-1]}
+		parts := columns.FindStringSubmatch(rest)
+		if parts == nil {
+			continue
 		}
-		to, action, from := strings.TrimSpace(parts[0]), strings.ToUpper(strings.TrimSpace(parts[1])), strings.TrimSpace(parts[2])
+		to, action, from := strings.TrimSpace(parts[1]), parts[2], strings.TrimSpace(parts[3])
 		rule := shared.FirewallRule{ID: m[1], Raw: strings.TrimSpace(l)}
 		switch {
 		case strings.HasPrefix(action, "ALLOW"), strings.HasPrefix(action, "LIMIT"):

@@ -100,6 +100,13 @@ func TestCheckDBFile(t *testing.T) {
 		"atomic arg":  pgHead + "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\nCOPY t TO '/tmp/x';\n" + pgTail,
 		"long drop":   "DROP TABLE a," + strings.Repeat(" ", 200<<10) + "mysql.user;\n",
 		"mode second": "SET @a=1, sql_mode='NO_BACKSLASH_ESCAPES';\nSET @b='x\\', GLOBAL general_log=1, @c='';\n",
+		"mode concat": "SET sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
+		"mode var":    "SET @m='NO_BACKSLASH_ESCAPES';\nSET sql_mode=@m;\n",
+		"mode tick":   "SET `sql_mode`=CONCAT('a');\n",
+		"mode number": "SET sql_mode=1048576;\n",
+		"mode fake":   "SET @saved_sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\n",
+		"mode quoted": "SET @'saved_sql_mode'='x';\n",
+		"mode kept":   "SET sql_mode='NO_BACKSLASH_ESCAPES';\nSET @saved_sql_mode=@@sql_mode;\nSET sql_mode=@saved_sql_mode;\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
 		"membership":  pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
 		"role note":   pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
 	} {

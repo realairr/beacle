@@ -30,8 +30,9 @@ type sqlScan struct {
 	stmt     []byte  // the statement so far, without comments
 	last     [2]byte // the bytes just before, also when stmt is full
 	delim    []byte
-	noEscape bool // MySQL's NO_BACKSLASH_ESCAPES
-	escaped  bool // the last string was E'', which goes on after a newline
+	noEscape bool            // MySQL's NO_BACKSLASH_ESCAPES
+	saved    map[string]bool // noEscape as a dump put it aside
+	escaped  bool            // the last string was E'', which goes on after a newline
 	newline  bool
 	depth    int  // PostgreSQL: open parentheses, where ";" ends nothing
 	atomic   bool // inside a BEGIN ATOMIC function body
@@ -94,9 +95,10 @@ var (
 	// Each name, with the database in front of it when it has one.
 	myNames = regexp.MustCompile("(" + myAnyName + ")(\\s*\\.\\s*" + myAnyName + ")?")
 
-	myWholeDB = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
-	myServer  = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
-	mySQLMode = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:(?:SESSION|LOCAL)(?:\s*\.\s*|\s+))?sql_mode\s*:?=`)
+	myWholeDB   = regexp.MustCompile("(?i)^(?:USE[\\s`]|(?:CREATE|DROP|ALTER)\\s+(?:DATABASE|SCHEMA)\\b)")
+	myServer    = regexp.MustCompile(`(?i)^(?:GRANT|REVOKE|INSTALL|UNINSTALL|SHUTDOWN|(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)|SET\s+(?:PASSWORD|GLOBAL|PERSIST|DEFAULT\s+ROLE|STATEMENT))\b`)
+	myModeSet   = regexp.MustCompile(`^(?:@@)?(?:(?:session|local)(?:\s*\.\s*|\s+))?sql_mode\s*:?=\s*(\?|@(?:old|saved)_sql_mode)$`)
+	myModeSaved = regexp.MustCompile(`^(@(?:old|saved)_sql_mode)\s*:?=\s*@@(?:session\.)?sql_mode$`)
 	// What a statement changes, when that is written with its database.
 	myTarget = regexp.MustCompile("(?i)^(?:INSERT|REPLACE|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|RENAME)\\s+" +
 		"(?:(?:DEFINER\\s*=\\s*(?:" + myAnyName + "\\s*@\\s*" + myAnyName + "|CURRENT_USER(?:\\(\\))?)|ALGORITHM\\s*=\\s*\\w+|SQL\\s+SECURITY\\s+\\w+|" +
@@ -142,6 +144,7 @@ func (s *sqlScan) line() ([]byte, error) {
 
 func (s *sqlScan) run(ctx context.Context) error {
 	s.delim, s.roles, s.dbs = []byte(";"), map[string]bool{}, map[string]bool{}
+	s.saved = map[string]bool{}
 	for n := 0; ; n++ {
 		if n&0xffff == 0 && ctx.Err() != nil {
 			return ctx.Err()
@@ -348,10 +351,18 @@ func (s *sqlScan) end() error {
 			if s.noEscape {
 				quotes = myPlainQuotes
 			}
-			head = quotes.ReplaceAll(head, []byte("0"))
+			head = quotes.ReplaceAllFunc(head, func(v []byte) []byte {
+				switch {
+				case v[0] != '`':
+					return []byte("?")
+				case bytes.EqualFold(v, []byte("`sql_mode`")), bytes.EqualFold(v, []byte("`saved_sql_mode`")), bytes.EqualFold(v, []byte("`old_sql_mode`")):
+					return v[1 : len(v)-1] // `sql_mode` is sql_mode
+				}
+				return []byte("n")
+			})
 		}
-		if set && mySQLMode.Match(head) {
-			s.noEscape = bytes.Contains(bytes.ToUpper(q), []byte("NO_BACKSLASH_ESCAPES"))
+		if set && !s.sqlMode(q, head) {
+			return errors.New("this file sets sql_mode in a way dumps do not (" + shortSQL(q) + "), so it cannot be checked")
 		}
 		switch {
 		// Past sqlKeep a list of tables or settings would go unread.
@@ -404,6 +415,35 @@ func (s *sqlScan) end() error {
 		}
 	}
 	return nil
+}
+
+// sqlMode follows sql_mode, which decides where a text ends. It takes only a
+// plain text or what a dump put aside earlier; a computed value could turn
+// backslashes off without this seeing it. head is q without what is in quotes.
+func (s *sqlScan) sqlMode(q, head []byte) bool {
+	for _, part := range strings.Split(strings.ToLower(string(head[3:])), ",") {
+		part = strings.TrimSpace(part)
+		if strings.Contains(part, "@?") {
+			return false // @'name'
+		}
+		if !strings.Contains(part, "sql_mode") {
+			continue
+		}
+		if m := myModeSaved.FindStringSubmatch(part); m != nil {
+			s.saved[m[1]] = s.noEscape
+			continue
+		}
+		m := myModeSet.FindStringSubmatch(part)
+		switch {
+		case m == nil || m[1] == "?" && bytes.IndexByte(q, '\\') >= 0:
+			return false
+		case m[1] == "?":
+			s.noEscape = bytes.Contains(bytes.ToUpper(q), []byte("NO_BACKSLASH_ESCAPES"))
+		default:
+			s.noEscape = s.saved[m[1]]
+		}
+	}
+	return true
 }
 
 // named notes a database a statement writes in front of a table.

@@ -176,6 +176,17 @@ func TestDetectCloud(t *testing.T) {
 	}
 }
 
+// ufw leaves one space after a long address.
+func TestUfwLongAddressColumns(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "ufw"), []byte("#!/bin/sh\ncat <<'E'\nStatus: active\n\n[ 1] 2a01:4f8:c012:abcd::1 22 ALLOW IN    Anywhere (v6)\nE\n"), 0o700)
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	st := shared.FirewallStatus{ProtectedPorts: []int{22}}
+	if err := ufwStatus(&st); err != nil || len(st.Rules) != 1 || st.Rules[0].Port != "22" || !st.Rules[0].Protected {
+		t.Fatalf("%v %+v", err, st.Rules)
+	}
+}
+
 func TestUfwRuleForOneServerAddress(t *testing.T) {
 	for to, want := range map[string]string{
 		"2001:db8:77::/64 18084/tcp": "18084/tcp",
