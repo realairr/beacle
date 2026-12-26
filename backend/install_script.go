@@ -20,19 +20,25 @@ func vpsInstallCommand(backendURL string) string {
 func installScript(backendURL string) string {
 	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
-exec bash -s -- %q <<'INNER'
+exec bash -s -- %s <<'INNER'
 %s
 INNER
-`, backendURL, installScriptBody())
+`, bashQuote(backendURL), installScriptBody())
 }
 
 func installScriptWG(join string) string {
 	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
-exec bash -s -- --wg %q <<'INNER'
+exec bash -s -- --wg %s <<'INNER'
 %s
 INNER
-`, join, installScriptBody())
+`, bashQuote(join), installScriptBody())
+}
+
+// bashQuote makes a value one word bash takes as it is. Go's %q is not that:
+// "$(...)" inside double quotes still runs, and ?wg= comes from the address.
+func bashQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func installScriptBody() string {

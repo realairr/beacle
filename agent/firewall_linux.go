@@ -560,7 +560,9 @@ func ufwStatus(st *shared.FirewallStatus) error {
 		if dst, dev, ok := strings.Cut(to, " on "); ok {
 			to, rule.Interface = strings.TrimSpace(dst), strings.TrimSpace(dev)
 		}
-		if !strings.EqualFold(to, "Anywhere") {
+		// "192.0.2.1 22/tcp" opens a port on that address of the server only.
+		to, _ = ufwDest(to)
+		if to != "" && !strings.EqualFold(to, "Anywhere") {
 			// "22/tcp", "80,443/tcp", "8000:8010/udp" or bare "22".
 			rule.Proto = "any"
 			pp := to
@@ -586,6 +588,17 @@ func ufwStatus(st *shared.FirewallStatus) error {
 	}
 	markProtectedRules(st)
 	return nil
+}
+
+// ufwDest splits the server's own address off the "To" column of a rule.
+func ufwDest(to string) (rest string, ok bool) {
+	first, rest, _ := strings.Cut(to, " ")
+	if _, err := netip.ParsePrefix(first); err != nil {
+		if _, err := netip.ParseAddr(first); err != nil {
+			return to, false
+		}
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // ufwAppPorts resolves an application profile. Proto is "any" when the

@@ -435,6 +435,13 @@ func portReach(p *shared.NetPort, st shared.FirewallStatus) {
 			continue // answers to connections made from here
 		}
 		conditional := !readable || fwUnread(r.Raw)
+		if st.Backend == fwBackendUFW {
+			// A rule for one of the server's addresses says nothing about the others.
+			_, to, _ := strings.Cut(r.Raw, "]")
+			if _, dest := ufwDest(strings.TrimSpace(to)); dest {
+				conditional = true
+			}
+		}
 		switch r.Action {
 		case "allow":
 			switch {

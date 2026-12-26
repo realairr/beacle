@@ -175,3 +175,24 @@ func TestDetectCloud(t *testing.T) {
 		}
 	}
 }
+
+func TestUfwRuleForOneServerAddress(t *testing.T) {
+	for to, want := range map[string]string{
+		"2001:db8:77::/64 18084/tcp": "18084/tcp",
+		"10.0.0.1 22":                "22",
+		"2001:db8::1":                "",
+		"22/tcp":                     "22/tcp",
+		"Anywhere":                   "Anywhere",
+	} {
+		if got, _ := ufwDest(to); got != want {
+			t.Errorf("%q: %q, want %q", to, got, want)
+		}
+	}
+	p := shared.NetPort{Protocol: "tcp", Port: 18084, Addresses: []string{"0.0.0.0"}}
+	portReach(&p, shared.FirewallStatus{Backend: fwBackendUFW, Enabled: true, DefaultIncoming: "deny", Rules: []shared.FirewallRule{
+		{Action: "allow", Proto: "tcp", Port: "18084", Raw: "[ 1] 2001:db8:77::/64 18084/tcp  ALLOW IN  Anywhere (v6)"},
+	}})
+	if p.Reach != "unknown" {
+		t.Errorf("reach %s/%s", p.Reach, p.Why)
+	}
+}

@@ -44,6 +44,8 @@
   Docker lets traffic in first, or IPv6 stays open. On iptables an allow goes
   in front of the final reject, and a block stops new connections only. Network
   reads IPv4 and IPv6 apart and says "unknown" where it cannot read a rule.
+- **Install command** — a join token or panel address in `/install` can no
+  longer run commands in the shell that installs the agent.
 - **IPv6 rules** — on iptables the panel lists, adds and deletes `ip6tables`
   rules apart from the IPv4 ones.
 - **Go 1.26.12 and new SSH library** — the panel and the agent are built
