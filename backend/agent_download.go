@@ -171,5 +171,33 @@ func fetchGitHubRelease(goarch string) agentRelease {
 	return out
 }
 
+// withAgentDigests adds the release's checksums to an update command, for an
+// agent that cannot reach the GitHub API itself. Without them it just asks.
+func withAgentDigests(body []byte) []byte {
+	req := map[string]any{}
+	_ = json.Unmarshal(body, &req)
+	api := shared.AgentGitHubReleaseAPI()
+	if tag, _ := req["tag"].(string); tag != "" {
+		api = shared.AgentGitHubReleaseAPITag(tag)
+	}
+	delete(req, "digests")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(api)
+	if err == nil {
+		defer resp.Body.Close()
+		var rel struct {
+			Assets []struct{ Name, Digest string }
+		}
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&rel) == nil {
+			digests := map[string]string{}
+			for _, a := range rel.Assets {
+				digests[a.Name] = a.Digest
+			}
+			req["digests"] = digests
+		}
+	}
+	out, _ := json.Marshal(req)
+	return out
+}
+
 // unused import guard if fmt only used elsewhere — keep fmt for errors in install
 var _ = fmt.Sprintf

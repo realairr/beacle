@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   provider: ^6.1.2
+  crypto: ^3.0.0
   http: ^1.2.2
   web_socket_channel: ^3.0.1
   # Pure Dart (no plugin): native dialogs via FFI, see lib/native_dialogs.dart.

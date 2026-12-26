@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../user_config.dart';
@@ -24,6 +25,9 @@ const githubRepo = 'realairr/beacle';
 class UpdateInfo {
   final String version;
   final String assetUrl;
+
+  /// "sha256:..." as GitHub lists it for the asset.
+  final String digest;
   final String notes;
 
   /// The commit the release was built from (its target_commitish).
@@ -31,7 +35,7 @@ class UpdateInfo {
 
   /// Same version as this app, built from a newer commit.
   final bool rebuild;
-  UpdateInfo(this.version, this.assetUrl, this.notes, {this.commit = '', this.rebuild = false});
+  UpdateInfo(this.version, this.assetUrl, this.notes, {this.commit = '', this.rebuild = false, this.digest = ''});
 
   /// "2.0.1", or "2.0.0 (4c235d8)" for a rebuild of the version you have.
   String get label => rebuild ? '$version (${_short(commit)})' : version;
@@ -89,6 +93,7 @@ class AppUpdater {
       for (final a in ((r['assets'] as List?) ?? []).cast<Map<String, dynamic>>()) {
         if ((a['name'] as String? ?? '').toLowerCase().contains(plat)) {
           out.add(UpdateInfo(tag, a['browser_download_url'] as String, r['body'] as String? ?? '',
+              digest: a['digest'] as String? ?? '',
               commit: r['target_commitish'] as String? ?? ''));
           break;
         }
@@ -113,7 +118,7 @@ class AppUpdater {
           r.commit.length >= 7 &&
           !r.commit.startsWith(commit) &&
           !commit.startsWith(r.commit)) {
-        return UpdateInfo(r.version, r.assetUrl, r.notes, commit: r.commit, rebuild: true);
+        return UpdateInfo(r.version, r.assetUrl, r.notes, commit: r.commit, rebuild: true, digest: r.digest);
       }
     }
     return null;
@@ -152,6 +157,8 @@ taskkill /F /IM beacle.exe >nul 2>&1
 taskkill /F /IM beacle-backend.exe >nul 2>&1
 timeout /t 1 /nobreak >nul''';
 
+  static bool matchesDigest(List<int> bytes, String digest) => digest.toLowerCase() == 'sha256:${sha256.convert(bytes)}';
+
   /// Downloads the update and stages it; applied on next launch.
   static Future<String> downloadAndStage(UpdateInfo info) async {
     _versionsDir.createSync(recursive: true);
@@ -159,6 +166,9 @@ timeout /t 1 /nobreak >nul''';
     final resp = await http.get(Uri.parse(info.assetUrl));
     if (resp.statusCode != 200) {
       throw Exception('download failed: HTTP ${resp.statusCode}');
+    }
+    if (!matchesDigest(resp.bodyBytes, info.digest)) {
+      throw Exception('download does not match the checksum GitHub lists, nothing was changed');
     }
     await archive.writeAsBytes(resp.bodyBytes);
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.6 (unreleased)
+
+### Security
+
+- The app and the agent check a downloaded update against the SHA-256 GitHub lists for it, and change nothing if it differs or cannot be checked.
+
 ## 2.3.5 — 2026-12-26
 
 ### Added

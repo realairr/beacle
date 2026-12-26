@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,86 +49,89 @@ func (u *Updater) stampPath(bin string) string {
 	return filepath.Join(u.versionsDir(bin), "github.stamp")
 }
 
-type githubRelease struct {
-	PublishedAt string `json:"published_at"`
-	Assets      []struct {
-		Name               string `json:"name"`
-		UpdatedAt          string `json:"updated_at"`
-		BrowserDownloadURL string `json:"browser_download_url"`
-		Digest             string `json:"digest"`
-	} `json:"assets"`
-}
-
-func fetchGitHubAsset(goarch string) (stamp, downloadURL string, err error) {
-	req, err := http.NewRequest(http.MethodGet, shared.AgentGitHubReleaseAPI(), nil)
+// releaseDigest asks GitHub for the sha256 of this arch's binary in a release.
+func releaseDigest(api string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, api, nil)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "beacle-agent/"+AgentVersion)
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("github release HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("github release HTTP %d", resp.StatusCode)
 	}
-	var rel githubRelease
+	var rel struct {
+		Assets []struct {
+			Name   string `json:"name"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return "", "", err
+		return "", err
 	}
-	want := shared.AgentGitHubAssetName(goarch)
 	for _, a := range rel.Assets {
-		if a.Name != want {
-			continue
+		if a.Name == shared.AgentGitHubAssetName(runtime.GOARCH) && a.Digest != "" {
+			return a.Digest, nil
 		}
-		url := a.BrowserDownloadURL
-		if url == "" {
-			url = shared.AgentGitHubBinaryURL(goarch)
-		}
-		stamp = a.Digest
-		if stamp == "" {
-			stamp = a.UpdatedAt
-		}
-		if stamp == "" {
-			stamp = rel.PublishedAt
-		}
-		return stamp, url, nil
 	}
-	// Asset list missing — still allow direct download URL.
-	return "", shared.AgentGitHubBinaryURL(goarch), nil
+	return "", fmt.Errorf("the release lists no digest for this binary")
 }
 
-// remoteStamp returned a stamp for the current arch asset. Only the parked
-// AutoUpdateLoop ever needed it; nothing decides anything from asset metadata
-// now. Kept next to the loop it belongs to.
-//
-// func (u *Updater) remoteStamp() (string, error) {
-// 	stamp, _, err := fetchGitHubAsset(runtime.GOARCH)
-// 	if err != nil {
-// 		return "", err
-// 	}
-// 	if stamp == "" {
-// 		return "", fmt.Errorf("no stamp for %s", shared.AgentGitHubAssetName(runtime.GOARCH))
-// 	}
-// 	return stamp, nil
-// }
+// fetchVerified saves src to dst only if it has the wanted "sha256:..." digest.
+func fetchVerified(client *http.Client, src, dst, digest string) (int64, error) {
+	resp, err := client.Get(src)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return 0, err
+	}
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(resp.Body, 200<<20))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && !strings.EqualFold(digest, "sha256:"+hex.EncodeToString(sum.Sum(nil))) {
+		err = fmt.Errorf("checksum does not match the GitHub release")
+	}
+	return n, err
+}
 
 // Update downloads the binary and restarts. Config is never touched.
 // Sources, in order: GitHub directly, then the panel backend proxying the
 // same GitHub asset (the only path that works on IPv6-only hosts —
 // github.com has no AAAA record, so their SYN to GitHub's IPv4 hangs).
-func (u *Updater) Update(tag string) (string, error) {
+func (u *Updater) Update(tag string, sent map[string]string) (string, error) {
 	bin, err := u.binPath()
 	if err != nil {
 		return "", err
 	}
 
+	// GitHub's own answer first. A host that cannot reach the API (IPv6 only)
+	// takes what the backend sent with the command, not what the download says.
+	api := shared.AgentGitHubReleaseAPI()
+	if tag != "" {
+		api = shared.AgentGitHubReleaseAPITag(tag)
+	}
+	digest, err := releaseDigest(api)
+	if err != nil {
+		if digest = sent[shared.AgentGitHubAssetName(runtime.GOARCH)]; digest == "" {
+			return "", fmt.Errorf("cannot verify the download, nothing was changed: %w", err)
+		}
+	}
+
 	tmp := bin + ".new"
-	n, usedURL, err := u.downloadBinary(tag, tmp)
+	n, usedURL, err := u.downloadBinary(tag, tmp, digest)
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +157,7 @@ func proxyDownloadURL(base, tag string) string {
 	return src
 }
 
-func (u *Updater) downloadBinary(tag, tmp string) (int64, string, error) {
+func (u *Updater) downloadBinary(tag, tmp, digest string) (int64, string, error) {
 	// Short dial/header timeouts matter as much as the overall one: on an
 	// IPv6-only host the direct attempt must fail in seconds so the panel
 	// fallback can engage, instead of hanging minutes in SYN-SENT. The
@@ -187,30 +192,9 @@ func (u *Updater) downloadBinary(tag, tmp string) (int64, string, error) {
 
 	var errs []string
 	for _, src := range sources {
-		resp, err := client.Get(src)
+		n, err := fetchVerified(client, src, tmp, digest)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", src, err))
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			errs = append(errs, fmt.Sprintf("%s: HTTP %d", src, resp.StatusCode))
-			continue
-		}
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			resp.Body.Close()
-			return 0, "", err
-		}
-		n, copyErr := io.Copy(f, resp.Body)
-		f.Close()
-		resp.Body.Close()
-		if copyErr != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", src, copyErr))
-			continue
-		}
-		if n < 1024*1024 {
-			errs = append(errs, fmt.Sprintf("%s: too small (%d bytes)", src, n))
 			continue
 		}
 		return n, src, nil

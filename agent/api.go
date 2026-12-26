@@ -815,7 +815,8 @@ func (s *APIServer) Routes() http.Handler {
 		// Optional {"tag": "..."} pins a specific GitHub release (Settings
 		// version picker); empty body = the panel's default release.
 		var req struct {
-			Tag string `json:"tag"`
+			Tag     string            `json:"tag"`
+			Digests map[string]string `json:"digests"`
 		}
 		if r.Body != nil {
 			b, _ := io.ReadAll(r.Body)
@@ -823,7 +824,7 @@ func (s *APIServer) Routes() http.Handler {
 				_ = json.Unmarshal(b, &req)
 			}
 		}
-		msg, err := s.upd.Update(req.Tag)
+		msg, err := s.upd.Update(req.Tag, req.Digests)
 		if err != nil {
 			jsonErr(w, 500, err.Error())
 			return

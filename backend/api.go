@@ -477,6 +477,9 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 	case isShellCommand:
 		timeout = 8 * time.Second // starting and reading status never wait for the command
 	}
+	if rest == "update" && r.Method == http.MethodPost {
+		bodyBytes = withAgentDigests(bodyBytes)
+	}
 	isFS := strings.HasPrefix(rest, "fs/")
 	respBody, code, err := s.agentHub.Request(entry.VPS.ID, r.Method, path, bodyBytes, timeout)
 	if err != nil {
