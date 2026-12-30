@@ -38,9 +38,12 @@ type sqlScan struct {
 	oddVar   bool            // and spells it as no dump does
 	escaped  bool            // the last string was E'', which goes on after a newline
 	newline  bool
-	depth    int  // PostgreSQL: open parentheses, where ";" ends nothing
-	atomic   bool // inside a BEGIN ATOMIC function body
-	opens    int  // PostgreSQL: how many parentheses the statement opened
+	depth    int      // PostgreSQL: open parentheses, where ";" ends nothing
+	atomic   bool     // inside a BEGIN ATOMIC function body
+	opens    int      // PostgreSQL: how many parentheses the statement opened
+	texts    [][2]int // where in stmt the quoted texts and names are
+	cut      bool     // line() dropped the end of the last line
+	in       *nulReader
 
 	complete bool // the closing line of a dump was there
 	roles    map[string]bool
@@ -77,6 +80,8 @@ var (
 	pgAtomic = regexp.MustCompile(`(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b.*\bBEGIN\s+ATOMIC\b`)
 	pgNoBody = regexp.MustCompile(`(?i)\bBEGIN\s+ATOMIC\s+END$`)
 	pgParens = regexp.MustCompile(`\([^()]*\)`)
+	// psql reads a word glued to what is before it as part of that word.
+	pgBody = regexp.MustCompile(`(?i)\sBEGIN\s+ATOMIC\b`)
 	// Accounts belong to the whole server; a user mapping does not.
 	pgAccounts = regexp.MustCompile(`(?i)^(?:(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|GROUP|TABLESPACE)|COMMENT\s+ON\s+(?:ROLE|TABLESPACE))\b`)
 	// pg_dump grants rights ON something, never membership of a role.
@@ -130,13 +135,16 @@ func (s *sqlScan) next(text string) bool {
 	return strings.EqualFold(string(b), text)
 }
 
-// line reads up to the end of the line; what does not fit is dropped.
+// line reads up to the end of the line; what does not fit is dropped, and
+// s.cut says so.
 func (s *sqlScan) line() ([]byte, error) {
 	var out []byte
+	s.cut = false
 	for {
 		b, err := s.br.ReadSlice('\n')
 		if len(out) == 0 {
 			out = append(out, b[:min(len(b), 4096)]...)
+			s.cut = len(b) > 4096
 		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			if err == io.EOF {
@@ -159,6 +167,11 @@ func (s *sqlScan) run(ctx context.Context) error {
 			if err := s.end(); err != nil {
 				return err
 			}
+			// psql drops the rest of a line after a NUL byte, so it would
+			// not read the file as it was checked here.
+			if !s.my && s.in.found {
+				return errors.New("this file holds a NUL byte, which pg_dump does not write")
+			}
 			// Inside a function body nothing is checked, so it has to close.
 			if s.atomic {
 				return errors.New("the file is cut off: it ends inside a BEGIN ATOMIC body")
@@ -169,7 +182,7 @@ func (s *sqlScan) run(ctx context.Context) error {
 			return err
 		}
 		if isSpace(c) {
-			s.newline = s.newline || c == '\n'
+			s.newline = s.newline || c == '\n' || !s.my && c == '\r'
 			s.keep(c)
 			continue
 		}
@@ -215,7 +228,7 @@ func (s *sqlScan) run(ctx context.Context) error {
 		case !s.my && c == '\\':
 			_ = s.br.UnreadByte()
 			var l []byte
-			if l, err = s.line(); err == nil && (len(s.stmt) > 0 || !pgRestrict.Match(l)) {
+			if l, err = s.line(); err == nil && (len(s.stmt) > 0 || s.cut || !pgRestrict.Match(l)) {
 				err = errors.New("this file holds a command for the psql program (" + shortSQL(l) + "), not only SQL; make it again with pg_dump, without -C")
 			}
 		case s.my && c == '@' && !s.next("@"):
@@ -242,10 +255,37 @@ func (s *sqlScan) dashes() error {
 		s.keep('-') // 5--3
 		return nil
 	}
-	l, err := s.line()
+	var l []byte
+	var err error
+	if s.my {
+		l, err = s.line()
+	} else {
+		l, err = s.pgCommentLine()
+	}
 	s.keep(' ')
 	s.complete = s.complete || bytes.HasPrefix(l, []byte("- Dump completed")) || bytes.HasPrefix(l, []byte("- PostgreSQL database dump complete"))
 	return err
+}
+
+// pgCommentLine reads a "--" comment, which for psql also ends at a carriage
+// return: what follows one on the same line is run.
+func (s *sqlScan) pgCommentLine() ([]byte, error) {
+	var out []byte
+	for {
+		c, err := s.br.ReadByte()
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		if c == '\n' || c == '\r' {
+			return out, s.br.UnreadByte()
+		}
+		if len(out) < 64 {
+			out = append(out, c)
+		}
+	}
 }
 
 func (s *sqlScan) comment() error {
@@ -285,6 +325,7 @@ func (s *sqlScan) comment() error {
 }
 
 func (s *sqlScan) quoted(q byte, esc bool) error {
+	from := len(s.stmt)
 	s.keep(q)
 	for {
 		c, err := s.br.ReadByte()
@@ -293,7 +334,14 @@ func (s *sqlScan) quoted(q byte, esc bool) error {
 		}
 		s.keep(c)
 		if c == q {
-			return nil // a doubled quote just opens the next string
+			// A doubled quote is part of the text, and an E'' stays one.
+			if b, _ := s.br.Peek(1); len(b) == 1 && b[0] == q {
+				_, _ = s.br.Discard(1)
+				s.keep(q)
+				continue
+			}
+			s.texts = append(s.texts, [2]int{from, len(s.stmt)})
+			return nil
 		}
 		if c == '\\' && esc {
 			if c, err = s.br.ReadByte(); err != nil {
@@ -333,13 +381,27 @@ func sqlCut(err error) error {
 	return err
 }
 
+// unquoted is the statement with a "q" for each quoted text, as the scan read
+// it, with the escapes of E strings.
+func unquoted(q []byte, texts [][2]int) []byte {
+	var out []byte
+	done := 0
+	for _, t := range texts {
+		from, to := min(t[0], len(q)), min(t[1], len(q))
+		out = append(append(out, q[done:from]...), " q "...)
+		done = to
+	}
+	return append(out, q[done:]...)
+}
+
 // end looks at one whole statement.
 func (s *sqlScan) end() error {
 	q := bytes.TrimSpace(s.stmt)
 	opens, long, modeVar := s.opens, len(s.stmt) >= sqlKeep, s.modeVar
 	oddVar := s.oddVar
 	s.modeVar, s.oddVar = false, false
-	s.stmt, s.last, s.depth, s.opens = s.stmt[:0], [2]byte{}, 0, 0
+	texts := s.texts
+	s.stmt, s.last, s.depth, s.opens, s.texts = s.stmt[:0], [2]byte{}, 0, 0, s.texts[:0]
 	whole, server, bare := pgWholeDB, pgServer, q
 	if s.my {
 		whole, server = myWholeDB, myServer
@@ -410,6 +472,10 @@ func (s *sqlScan) end() error {
 		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
 	case s.atomic:
 		s.atomic = !bytes.EqualFold(q, []byte("END"))
+		// No function body can hold these.
+		if pgAccounts.Match(q) && !pgUserMapping.Match(q) || pgGrantStmt.Match(q) && !pgOn.Match(pgQuoted.ReplaceAll(q, []byte(`q`))) {
+			return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
+		}
 	case pgCopyIn.Match(bare):
 		return s.copyData()
 	case !pgDumped.Match(q) || opens > 1 && bytes.EqualFold(q[:min(len(q), 6)], []byte("SELECT")):
@@ -419,13 +485,13 @@ func (s *sqlScan) end() error {
 		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	default:
 		if pgAtomic.Match(q) {
-			bare = pgQuoted.ReplaceAll(q, []byte(`q`))
+			bare = unquoted(q, texts)
 			// A column or argument can be called "begin atomic" too; the
 			// body is outside all parentheses.
 			for pgParens.Match(bare) {
-				bare = pgParens.ReplaceAll(bare, nil)
+				bare = pgParens.ReplaceAll(bare, []byte(" "))
 			}
-			s.atomic = pgAtomic.Match(bare) && !pgNoBody.Match(bare)
+			s.atomic = pgAtomic.Match(bare) && pgBody.Match(bare) && !pgNoBody.Match(bare)
 		}
 		for _, re := range []*regexp.Regexp{pgForRole, pgRoleStmt} {
 			if hit := re.FindSubmatch(q); hit != nil {
@@ -513,12 +579,13 @@ func (s *sqlScan) named(b []byte) {
 
 // copyData skips the rows after COPY … FROM stdin.
 func (s *sqlScan) copyData() error {
-	if l, err := s.line(); err != nil || len(bytes.TrimSpace(l)) > 0 {
+	if l, err := s.line(); err != nil || s.cut || len(bytes.TrimSpace(l)) > 0 {
 		return errors.Join(err, errIf(err == nil, "this file has something after COPY … FROM stdin; on the same line"))
 	}
 	for start := true; ; {
 		b, err := s.br.ReadSlice('\n')
-		if start && string(bytes.TrimRight(b, "\r\n")) == `\.` {
+		// Exactly what psql takes for the end; any other line is data.
+		if l := string(b); start && (l == "\\.\n" || l == "\\.\r\n" || l == `\.` && err == io.EOF) {
 			return nil
 		}
 		start = !errors.Is(err, bufio.ErrBufferFull)
@@ -540,5 +607,19 @@ func sortedNames(set map[string]bool, not ...string) []string {
 }
 
 func newSQLScan(r io.Reader, kind string) *sqlScan {
-	return &sqlScan{br: bufio.NewReaderSize(r, 256<<10), my: kind == shared.DBMySQL}
+	in := &nulReader{r: r}
+	return &sqlScan{br: bufio.NewReaderSize(in, 256<<10), in: in, my: kind == shared.DBMySQL}
+}
+
+// nulReader notes a NUL byte anywhere in the file, also in a text, a comment or
+// COPY data.
+type nulReader struct {
+	r     io.Reader
+	found bool
+}
+
+func (n *nulReader) Read(p []byte) (int, error) {
+	read, err := n.r.Read(p)
+	n.found = n.found || bytes.IndexByte(p[:read], 0) >= 0
+	return read, err
 }
