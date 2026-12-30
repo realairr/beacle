@@ -661,9 +661,10 @@ var mcpTools = []mcpTool{
 		b, err := c.agent("GET", "fs/dir", mcpFSQuery(c), nil)
 		return string(b), err
 	}},
-	{Name: "search_files", Group: "files", Desc: "Find files by name under a directory.", Params: []mcpParam{
+	// A write for the same reason as read_file: it shows lines of what it reads as root.
+	{Name: "search_files", Group: "files", Write: true, Desc: "Search for text inside files under a directory.", Params: []mcpParam{
 		{Name: "path", Type: "string", Desc: "Absolute path to search in", Required: true},
-		{Name: "query", Type: "string", Desc: "Part of the name", Required: true},
+		{Name: "query", Type: "string", Desc: "Text to look for", Required: true},
 		{Name: "hidden", Type: "boolean", Desc: "Include dotfiles"},
 	}, Run: func(c *mcpCallCtx) (string, error) {
 		q := mcpFSQuery(c)

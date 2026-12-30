@@ -167,8 +167,8 @@ unless you set one. `timeout` is in seconds (default 10, cut like
 ### `beacle.read(path)` → `string` | `nil, err`
 
 Reads a whole file, up to 1 MiB. `path` must be absolute and, once `.` and
-`..` are resolved, inside a prefix of `permissions.read`. Symlinks are
-followed (most of `/sys` is symlinks); a plugin cannot create any.
+`..` are resolved, inside a prefix of `permissions.read`. A symlink must end inside a listed prefix too (all of `/sys` counts as one
+tree), so `/proc/self/root` leads nowhere. A plugin cannot create links.
 
 ### `beacle.list(dir)` → `{ name, … }` | `nil, err`
 

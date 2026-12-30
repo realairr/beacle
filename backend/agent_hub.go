@@ -24,12 +24,20 @@ const (
 	agentWSReadTimeout  = 26 * time.Second
 	agentWSWriteTimeout = 10 * time.Second
 	agentWSPingInterval = 8 * time.Second
+
+	// A socket that has not registered holds little, not for long, and only a
+	// few of them per address.
+	agentWSHelloTimeout = 15 * time.Second
+	agentWSHelloBytes   = 64 << 10
+	agentWSMaxBytes     = 64 << 20
+	agentWSHelloPerIP   = 16
 )
 
 // AgentHub tracks outbound agent WebSocket connections and routes commands
 // to agents without the backend initiating any inbound TCP connections.
 type AgentHub struct {
 	mu      sync.Mutex
+	hello   map[string]int           // address -> sockets not registered yet
 	agents  map[string]*agentSession // vpsID -> session
 	pending map[string]chan shared.AgentCommandResult
 	terms   map[string]*termSub // terminal session id -> app stream
@@ -82,8 +90,14 @@ func (h *AgentHub) ServeAgentWSPinned(w http.ResponseWriter, r *http.Request, sr
 }
 
 func (h *AgentHub) serveAgentWS(w http.ResponseWriter, r *http.Request, srv *Server, pinnedID string) {
+	ip := agentRemoteIP(r)
+	if !h.helloStart(ip) {
+		http.Error(w, "too many unregistered connections", http.StatusTooManyRequests)
+		return
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		h.helloDone(ip)
 		log.Printf("agent ws upgrade: %v", err)
 		return
 	}
@@ -98,7 +112,7 @@ func (h *AgentHub) serveAgentWS(w http.ResponseWriter, r *http.Request, srv *Ser
 		conn:       conn,
 		send:       make(chan []byte, 64),
 		done:       make(chan struct{}),
-		remoteIP:   agentRemoteIP(r),
+		remoteIP:   ip,
 		token:      tok,
 		tokenEntry: tokenEntry,
 		pinnedID:   pinnedID,
@@ -106,6 +120,27 @@ func (h *AgentHub) serveAgentWS(w http.ResponseWriter, r *http.Request, srv *Ser
 
 	go h.writeLoop(sess)
 	h.readLoop(sess, srv)
+}
+
+func (h *AgentHub) helloStart(ip string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.hello[ip] >= agentWSHelloPerIP {
+		return false
+	}
+	if h.hello == nil {
+		h.hello = map[string]int{}
+	}
+	h.hello[ip]++
+	return true
+}
+
+func (h *AgentHub) helloDone(ip string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.hello[ip]--; h.hello[ip] <= 0 {
+		delete(h.hello, ip)
+	}
 }
 
 func (h *AgentHub) attachSession(sess *agentSession) {
@@ -169,15 +204,27 @@ func (h *AgentHub) writeLoop(sess *agentSession) {
 func (h *AgentHub) readLoop(sess *agentSession, srv *Server) {
 	defer h.disconnect(sess)
 
-	_ = sess.conn.SetReadDeadline(time.Now().Add(agentWSReadTimeout))
-	sess.conn.SetPongHandler(func(string) error {
+	// Pings must not stretch the time a socket has to register.
+	hello := true
+	alive := func() error {
+		if hello {
+			return nil
+		}
 		return sess.conn.SetReadDeadline(time.Now().Add(agentWSReadTimeout))
-	})
+	}
+	defer func() {
+		if hello {
+			h.helloDone(sess.remoteIP)
+		}
+	}()
+	sess.conn.SetReadLimit(agentWSHelloBytes)
+	_ = sess.conn.SetReadDeadline(time.Now().Add(agentWSHelloTimeout))
+	sess.conn.SetPongHandler(func(string) error { return alive() })
 	sess.conn.SetPingHandler(func(appData string) error {
 		if err := sess.writeControl(websocket.PongMessage, []byte(appData)); err != nil {
 			return err
 		}
-		return sess.conn.SetReadDeadline(time.Now().Add(agentWSReadTimeout))
+		return alive()
 	})
 
 	for {
@@ -185,7 +232,7 @@ func (h *AgentHub) readLoop(sess *agentSession, srv *Server) {
 		if err != nil {
 			return
 		}
-		_ = sess.conn.SetReadDeadline(time.Now().Add(agentWSReadTimeout))
+		_ = alive()
 
 		var msg shared.AgentWSMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
@@ -193,6 +240,12 @@ func (h *AgentHub) readLoop(sess *agentSession, srv *Server) {
 			continue
 		}
 		h.handleMessage(sess, srv, &msg)
+		if hello && sess.registered.Load() {
+			hello = false
+			h.helloDone(sess.remoteIP)
+			sess.conn.SetReadLimit(agentWSMaxBytes)
+			_ = alive()
+		}
 	}
 }
 

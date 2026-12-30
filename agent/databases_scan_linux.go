@@ -156,7 +156,14 @@ func (s *sqlScan) run(ctx context.Context) error {
 		}
 		c, err := s.br.ReadByte()
 		if err == io.EOF {
-			return s.end()
+			if err := s.end(); err != nil {
+				return err
+			}
+			// Inside a function body nothing is checked, so it has to close.
+			if s.atomic {
+				return errors.New("the file is cut off: it ends inside a BEGIN ATOMIC body")
+			}
+			return nil
 		}
 		if err != nil {
 			return err
@@ -399,10 +406,10 @@ func (s *sqlScan) end() error {
 				}
 			}
 		}
-	case s.atomic:
-		s.atomic = !bytes.EqualFold(q, []byte("END"))
 	case pgReading.Match(q) && !pgHarmless.Match(q):
 		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
+	case s.atomic:
+		s.atomic = !bytes.EqualFold(q, []byte("END"))
 	case pgCopyIn.Match(bare):
 		return s.copyData()
 	case !pgDumped.Match(q) || opens > 1 && bytes.EqualFold(q[:min(len(q), 6)], []byte("SELECT")):

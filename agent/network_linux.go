@@ -652,11 +652,12 @@ func parseConnections(out string, ours map[int]bool, sshPorts []int) []shared.Ne
 		c := shared.NetConnection{Address: ip.Unmap().String(), Port: pport, Process: name}
 		if ours[lport] {
 			c.Inbound, c.Port = true, lport
-			c.SSH = slices.Contains(sshPorts, lport) || strings.HasPrefix(name, "sshd")
+			c.SSH = (slices.Contains(sshPorts, lport) || strings.HasPrefix(name, "sshd")) && !sshPreAuth(strings.Join(f[4:], " "))
 		}
 		key := fmt.Sprintf("%s/%d/%v/%s", c.Address, c.Port, c.Inbound, name)
 		if i, ok := idx[key]; ok {
 			list[i].Count++
+			list[i].SSH = list[i].SSH || c.SSH
 			continue
 		}
 		c.Count = 1
@@ -665,6 +666,25 @@ func parseConnections(out string, ours map[int]bool, sshPorts []int) []shared.Ne
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Count > list[j].Count })
 	return list
+}
+
+var (
+	ssPids = regexp.MustCompile(`pid=(\d+)`)
+	// The titles sshd gives the process that talks to a stranger. A user name
+	// is part of them, but the end is sshd's.
+	sshPreAuthTitle = regexp.MustCompile(`( \[(net|accepted|preauth)\])[\x00 ]*$`)
+	procTitle       = func(pid string) string {
+		b, _ := os.ReadFile("/proc/" + pid + "/cmdline")
+		return string(b)
+	}
+)
+
+// sshPreAuth tells a connection nobody has signed in on yet, which must not
+// keep its address from being blocked. In doubt it says no.
+func sshPreAuth(users string) bool {
+	return slices.ContainsFunc(ssPids.FindAllStringSubmatch(users, -1), func(m []string) bool {
+		return sshPreAuthTitle.MatchString(procTitle(m[1]))
+	})
 }
 
 // guardAddress refuses to block an address that someone administering this

@@ -356,8 +356,9 @@ func (r *Runtime) luaOn(L *lua.LState) int {
 }
 
 func (r *Runtime) luaStoreGet(L *lua.LState) int {
+	key := L.CheckString(1) // raises, so before the lock
 	r.dataMu.Lock()
-	v := r.storeVal[L.CheckString(1)]
+	v := r.storeVal[key]
 	r.dataMu.Unlock()
 	L.Push(FromGo(L, v))
 	return 1

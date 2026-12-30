@@ -241,3 +241,19 @@ func TestBase64RoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReadDoesNotFollowLinksOut(t *testing.T) {
+	allowed, secret := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(secret, "key"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(allowed, "out")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if _, ok := realPath(filepath.Join(allowed, "out", "key"), []string{allowed}); ok {
+		t.Fatal("a link out of the allowed folder was followed")
+	}
+	if _, ok := realPath(filepath.Join(allowed, "missing"), []string{allowed}); !ok {
+		t.Fatal("a missing file is for the open to report")
+	}
+}

@@ -6,6 +6,10 @@
 
 - The app and the agent check a downloaded update against the SHA-256 GitHub lists for it, and change nothing if it differs or cannot be checked.
 - A database restore loads the very file it checked, `CREATE SERVER` is refused in a foreign file, the AI journal keeps more history, and failed SSH logins with an untrustworthy address are listed instead of hidden.
+- A plugin can no longer read or write through a link that leads outside its folders (`/proc/self/root`), and a default address in its settings no longer counts as permission to call it.
+- AI agents with a read-only token can no longer search inside files, and the agent socket limits what an unregistered connection may send.
+- An SSH connection nobody has signed in on no longer stops you from blocking its address.
+- A dump that ends inside a function body is refused, and Temporary login ignores server addresses that could run a command.
 
 ## 2.3.5 — 2026-12-26
 

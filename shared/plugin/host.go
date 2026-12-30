@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -63,18 +64,51 @@ func (r *Runtime) Values() map[string]float64 {
 	return out
 }
 
-// allowedPath cleans p and checks it against prefixes. The check is on the
-// path as written, not with symlinks resolved: /sys/class/hwmon is nothing
-// but symlinks into /sys/devices. beacle.write never creates a link, so a
-// plugin can only follow links that already exist.
+// under tells whether p is pre or lies below it.
+func under(p, pre string) bool {
+	return p == pre || strings.HasPrefix(p, strings.TrimSuffix(pre, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// realPath follows the links in p, which allowedPath passed, and returns where
+// they end only if that is allowed too: /proc/self/root and the like would
+// otherwise open the whole disk. /sys links into itself (class into devices),
+// so it counts as one tree. A path that does not exist yet is returned as is,
+// for the open to report.
+func realPath(p string, prefixes []string) (string, bool) {
+	real, err := filepath.EvalSymlinks(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(p); errors.Is(lerr, fs.ErrNotExist) {
+			return p, true
+		}
+	}
+	if err != nil {
+		return "", false
+	}
+	sys := string(filepath.Separator) + "sys"
+	if under(p, sys) && under(real, sys) {
+		return real, true
+	}
+	for _, pre := range prefixes {
+		pre = filepath.Clean(pre)
+		if r, err := filepath.EvalSymlinks(pre); err == nil {
+			pre = r
+		}
+		if under(real, pre) {
+			return real, true
+		}
+	}
+	return "", false
+}
+
+// allowedPath cleans p and checks it against prefixes, as written. What the
+// links in it lead to is realPath's to check.
 func allowedPath(p string, prefixes []string) (string, bool) {
 	if !filepath.IsAbs(p) {
 		return "", false
 	}
 	p = filepath.Clean(p)
 	for _, pre := range prefixes {
-		pre = filepath.Clean(pre)
-		if p == pre || strings.HasPrefix(p, strings.TrimSuffix(pre, string(filepath.Separator))+string(filepath.Separator)) {
+		if under(p, filepath.Clean(pre)) {
 			return p, true
 		}
 	}
@@ -91,6 +125,9 @@ func (r *Runtime) luaRead(L *lua.LState) int {
 	p, ok := allowedPath(L.CheckString(1), r.Manifest.Permissions.Read)
 	if !ok {
 		return fail(L, "permission denied: path not in permissions.read")
+	}
+	if p, ok = realPath(p, r.Manifest.Permissions.Read); !ok {
+		return fail(L, "permission denied: the link leads outside permissions.read")
 	}
 	f, err := os.Open(p)
 	if err != nil {
@@ -113,6 +150,9 @@ func (r *Runtime) luaList(L *lua.LState) int {
 	if !ok {
 		return fail(L, "permission denied: path not in permissions.read")
 	}
+	if p, ok = realPath(p, r.Manifest.Permissions.Read); !ok {
+		return fail(L, "permission denied: the link leads outside permissions.read")
+	}
 	entries, err := os.ReadDir(p)
 	if err != nil {
 		return fail(L, err.Error())
@@ -134,6 +174,14 @@ func (r *Runtime) luaWrite(L *lua.LState) int {
 		return fail(L, "permission denied: path not in permissions.write")
 	}
 	data := L.CheckString(2)
+	// The folder's links are checked here, the file itself must not be one.
+	dir, ok := realPath(filepath.Dir(p), r.Manifest.Permissions.Write)
+	if !ok && !slices.Contains(r.Manifest.Permissions.Write, p) {
+		return fail(L, "permission denied: the link leads outside permissions.write")
+	}
+	if ok {
+		p = filepath.Join(dir, filepath.Base(p))
+	}
 	if len(data) > readMax {
 		return fail(L, "data larger than 1 MiB")
 	}
@@ -296,7 +344,8 @@ func (r *Runtime) hostAllowed(host string) bool {
 		if f.Type != "url" {
 			continue
 		}
-		if s, ok := r.Config[f.Key].(string); ok && s != "" {
+		// A default comes from the plugin's author, not from the user.
+		if s, ok := r.Config[f.Key].(string); ok && s != "" && s != f.Default {
 			if u, err := url.Parse(s); err == nil && u.Hostname() == host {
 				return true
 			}

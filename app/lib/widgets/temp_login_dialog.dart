@@ -46,7 +46,9 @@ class _TempLoginDialogState extends State<_TempLoginDialog> {
     for (final a in [v.publicIp, v.host, v.tailscaleName]) {
       if (a.isNotEmpty && !out.contains(a)) out.add(a);
     }
-    return out.isEmpty ? [v.name] : out;
+    // The agent reports these, and they end up on a command line.
+    out.removeWhere((a) => !_plain.hasMatch(a));
+    return out.isEmpty ? ['server-address'] : out;
   }
 
   @override
@@ -104,12 +106,16 @@ class _TempLoginDialogState extends State<_TempLoginDialog> {
     }
   }
 
+  /// A host or user name with nothing a shell or ssh would act on.
+  static final _plain = RegExp(r'^[A-Za-z0-9_:][A-Za-z0-9_.:-]*$');
+
   String _command(TempLogin l) => 'ssh ${l.port != 22 && l.port > 0 ? '-p ${l.port} ' : ''}${l.user}@$_address';
 
   /// A new console running ssh, with the password on the clipboard.
   Future<void> _openTerminal(TempLogin l) async {
     await Clipboard.setData(ClipboardData(text: l.password));
     try {
+      if (!_plain.hasMatch(l.user)) throw FormatException('unsafe user name', l.user);
       await Process.start('cmd', [
         '/c',
         'start',
