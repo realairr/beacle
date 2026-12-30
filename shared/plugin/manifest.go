@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Manifest is manifest.json of a plugin package.
@@ -42,6 +43,18 @@ type ConfigField struct {
 	Default any      `json:"default,omitempty"`
 	Help    string   `json:"help,omitempty"`
 	Options []string `json:"options,omitempty"` // select only
+}
+
+// IsDefault says value is the field's default, also as the settings form sends
+// it back: without the space around it.
+func (f ConfigField) IsDefault(value string) bool {
+	d, ok := f.Default.(string)
+	return ok && formTrim(value) == formTrim(d)
+}
+
+// formTrim cuts what Dart's trim() cuts, the byte order mark included.
+func formTrim(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return r == '\ufeff' || unicode.IsSpace(r) })
 }
 
 var configTypes = []string{"", "text", "secret", "number", "bool", "url", "select"}

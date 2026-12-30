@@ -147,7 +147,8 @@ plugin deletes its stores.
 
 `url` must be `http://` or `https://` with a host listed in
 `permissions.http` (`"*"` there is any host), or the host of a `url` field
-the user filled in in the plugin's settings; redirects to other hosts are
+the user filled in in the plugin's settings (a default they left as it was
+does not count); redirects to other hosts are
 refused. `content_type`
 defaults to `application/json`. A response is a `body` (up to 1 MiB) and
 its HTTP `status` — a 404 is an answer, not an error. 10 s timeout, cut

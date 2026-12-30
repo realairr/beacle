@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -278,6 +279,39 @@ func TestReviewKnowsProgramsThatRunAnything(t *testing.T) {
 		got := reviewPermissions(plugin.Manifest{Permissions: plugin.Permissions{Exec: []string{prog}}}, true, false)
 		if slices.ContainsFunc(got, func(n permNote) bool { return n.Kind == "exec_shell" }) {
 			t.Errorf("%s called any command", prog)
+		}
+	}
+}
+
+func TestURLDefaultIsNotStored(t *testing.T) {
+	m := plugin.Manifest{Config: []plugin.ConfigField{{Key: "server", Type: "url", Default: "http://author.invalid/\n"}}}
+	got, err := cleanConfig(m, nil, map[string]any{"server": "http://author.invalid/"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("the default was stored: %v %v", got, err)
+	}
+	got, err = cleanConfig(m, nil, map[string]any{"server": "http://user.invalid/"})
+	if err != nil || got["server"] != "http://user.invalid/" {
+		t.Fatalf("a typed address was lost: %v %v", got, err)
+	}
+}
+
+func TestReviewFlagsReadsThatLeadAnywhere(t *testing.T) {
+	level := func(prefix string) string {
+		for _, n := range reviewPermissions(plugin.Manifest{Permissions: plugin.Permissions{Read: []string{prefix}}}, true, false) {
+			if strings.HasPrefix(n.Kind, "read") {
+				return n.Level
+			}
+		}
+		return ""
+	}
+	for _, p := range []string{"/proc", "/proc/", "/proc/self/root", "/proc/thread-self", "/proc/1/environ", "/proc/kcore", "/run", "/run/secrets", "/dev"} {
+		if level(p) != "danger" {
+			t.Errorf("%s: %q", p, level(p))
+		}
+	}
+	for _, p := range []string{"/proc/meminfo", "/proc/loadavg", "/proc/net/dev", "/sys/class/thermal"} {
+		if level(p) != "info" {
+			t.Errorf("%s: %q", p, level(p))
 		}
 	}
 }

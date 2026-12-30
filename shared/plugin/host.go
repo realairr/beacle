@@ -345,7 +345,7 @@ func (r *Runtime) hostAllowed(host string) bool {
 			continue
 		}
 		// A default comes from the plugin's author, not from the user.
-		if s, ok := r.Config[f.Key].(string); ok && s != "" && s != f.Default {
+		if s, ok := r.Config[f.Key].(string); ok && s != "" && !f.IsDefault(s) {
 			if u, err := url.Parse(s); err == nil && u.Hostname() == host {
 				return true
 			}

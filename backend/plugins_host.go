@@ -376,6 +376,12 @@ func cleanConfig(m plugin.Manifest, old, in map[string]any) (map[string]any, err
 			if f.Type == "select" && s != "" && !slices.Contains(f.Options, s) {
 				return nil, fmt.Errorf("%s must be one of %s", f.Key, strings.Join(f.Options, ", "))
 			}
+			// The form sends every field back. A default it only showed is
+			// not stored, or a later version with another default would turn
+			// it into an address the user typed.
+			if f.Type == "url" && f.IsDefault(s) {
+				continue
+			}
 			if f.Type == "url" && s != "" {
 				if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
 					return nil, errors.New(f.Key + " must start with http:// or https://")

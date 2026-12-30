@@ -21,7 +21,11 @@ type permNote struct {
 
 // Read prefixes that hold passwords, keys or the agent's own token
 // (/opt/beacle-agent/config.json). A prefix above one of them reaches it too.
-var sensitiveDirs = []string{"/etc", "/root", "/home", "/opt", "/var", "/srv", "/boot", "/usr/local/etc"}
+var sensitiveDirs = []string{"/etc", "/root", "/home", "/opt", "/var", "/srv", "/boot", "/usr/local/etc", "/run", "/dev"}
+
+// All of /proc, and what of a process leads to any file (root, cwd, fd) or
+// holds its secrets (environ); /proc/meminfo and the like do neither.
+var procLeaks = regexp.MustCompile(`^/proc($|/(self|thread-self|[0-9]+|kcore)($|/))`)
 
 // Programs that run whatever they are given: listing one in permissions.exec
 // is listing every command. Besides shells and interpreters that is anything
@@ -49,6 +53,9 @@ func runsAnything(program string) bool {
 
 func coversSensitive(prefix string) bool {
 	p := path.Clean(prefix)
+	if procLeaks.MatchString(p) {
+		return true
+	}
 	for _, d := range sensitiveDirs {
 		if p == "/" || p == d || strings.HasPrefix(p, d+"/") || strings.HasPrefix(d, p+"/") {
 			return true

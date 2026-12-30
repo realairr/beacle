@@ -135,6 +135,21 @@ beacle.on("get", function(u) local b, err = beacle.http.get(u); return { err = e
 	}
 }
 
+func TestURLDefaultIsNoPermission(t *testing.T) {
+	// The settings form shows the default and saves it back trimmed.
+	for _, def := range []string{"http://author.invalid/", " http://author.invalid/\n", "http://author.invalid/\ufeff"} {
+		r := &Runtime{Manifest: Manifest{Config: []ConfigField{{Key: "server", Type: "url", Default: def}}}}
+		r.Config = map[string]any{"server": "http://author.invalid/"}
+		if r.hostAllowed("author.invalid") {
+			t.Errorf("default %q became a permission", def)
+		}
+		r.Config = map[string]any{"server": "http://user.invalid/"}
+		if !r.hostAllowed("user.invalid") {
+			t.Errorf("default %q: a typed address is refused", def)
+		}
+	}
+}
+
 func TestEveryRunsAtOnceAndLogsErrors(t *testing.T) {
 	r := New(Manifest{ID: "t"}, "")
 	t.Cleanup(r.Close)

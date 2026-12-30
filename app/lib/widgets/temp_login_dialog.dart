@@ -109,7 +109,10 @@ class _TempLoginDialogState extends State<_TempLoginDialog> {
   /// A host or user name with nothing a shell or ssh would act on.
   static final _plain = RegExp(r'^[A-Za-z0-9_:][A-Za-z0-9_.:-]*$');
 
-  String _command(TempLogin l) => 'ssh ${l.port != 22 && l.port > 0 ? '-p ${l.port} ' : ''}${l.user}@$_address';
+  /// The line to paste. The user name is what the agent answered, so one a
+  /// shell would act on is left out of it.
+  String _command(TempLogin l) =>
+      'ssh ${l.port != 22 && l.port > 0 ? '-p ${l.port} ' : ''}${_plain.hasMatch(l.user) ? l.user : 'user-name'}@$_address';
 
   /// A new console running ssh, with the password on the clipboard.
   Future<void> _openTerminal(TempLogin l) async {
