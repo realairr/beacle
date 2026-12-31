@@ -277,7 +277,7 @@ func (r *Runtime) luaExec(L *lua.LState) int {
 				name := k.String()
 				// These load code into the program: with beacle.write, any
 				// program in permissions.exec would run whatever was written.
-				if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") || name == "" || strings.Contains(name, "=") {
+				if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") || name == "" || strings.Contains(name, "=") || codeLoadingEnv[strings.ToUpper(name)] {
 					bad = name
 				}
 				c.Env = append(c.Env, name+"="+v.String())

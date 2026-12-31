@@ -40,6 +40,11 @@ func AgentGitHubBinaryURL(goarch string) string {
 // for the version picker in Settings (installing a chosen release, not just
 // the rolling default).
 func AgentGitHubBinaryURLTag(tag, goarch string) string {
+	// An invalid tag yields no URL, so no caller can fetch from outside the
+	// release path (audit shared L1).
+	if !ValidReleaseTag(tag) {
+		return ""
+	}
 	return fmt.Sprintf(
 		"https://github.com/%s/%s/releases/download/%s/%s",
 		AgentGitHubOwner, AgentGitHubRepo, tag, AgentGitHubAssetName(goarch),
@@ -82,6 +87,9 @@ func AgentGitHubReleaseAPI() string {
 // AgentGitHubReleaseAPITag is the metadata for one specific release, for the
 // version picker in Settings.
 func AgentGitHubReleaseAPITag(tag string) string {
+	if !ValidReleaseTag(tag) {
+		return ""
+	}
 	return fmt.Sprintf(
 		"https://api.github.com/repos/%s/%s/releases/tags/%s",
 		AgentGitHubOwner, AgentGitHubRepo, tag,

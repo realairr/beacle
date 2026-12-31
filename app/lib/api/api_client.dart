@@ -143,6 +143,12 @@ class ApiClient {
     if (backend.isEmpty) {
       throw ApiException(tailscaleNotOnPc, 503);
     }
+    // This value is pasted into a root shell command, so accept only a plain
+    // http(s) URL with no whitespace, quotes or shell metacharacters (audit L6).
+    final safeBackend = RegExp(r'^https?://[A-Za-z0-9.\-:\[\]]+(/[A-Za-z0-9._\-]*)*$');
+    if (!safeBackend.hasMatch(backend)) {
+      throw ApiException('Backend zwrócił nieprawidłowy adres publiczny.', 502);
+    }
     // Always build from config.dart — never trust stale backend.exe install_command text.
     return vpsInstallCommand(backend);
   }

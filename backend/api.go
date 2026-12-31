@@ -448,7 +448,18 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			bodyBytes, _ = io.ReadAll(r.Body)
+			// Bodies are buffered whole, so cap them. File chunks are at most
+			// a few MiB by agent design; other routes get a generous cap.
+			limit := int64(16 << 20)
+			if strings.HasPrefix(rest, "fs/") {
+				limit = 4 << 20
+			}
+			var err error
+			bodyBytes, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+			if err != nil {
+				writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+				return
+			}
 		}
 	}
 	// Long operations get a matching budget: image pulls and prunes take

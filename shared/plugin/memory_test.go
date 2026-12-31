@@ -46,6 +46,7 @@ func TestRunawayMemoryStopsThePlugin(t *testing.T) {
 		{"gsub", `local s = string.rep("x", 1e6) s = string.gsub(s, ".", string.rep("y", 1e6))`, false},
 		{"concat", `local t = {} for i = 1, 1e5 do t[i] = "x" end local s = table.concat(t, string.rep(",", 1e5))`, false},
 		{"rep growth", `local s = "xxxxxxxxxxxxxxxx" while true do s = string.rep(s, 2) end`, false},
+		{"format width", `local s = string.format("%100000000s", "x")`, false},
 	} {
 		name, src := c.name, c.src
 		t.Run(name, func(t *testing.T) {

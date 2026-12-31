@@ -187,6 +187,40 @@ func guardLibs(L *lua.LState) {
 		}
 		return a * b
 	}
+	// string.format pads to the width and precision written in the format,
+	// so "%100000000s" allocates that much in one call (audit shared M2).
+	// The estimate is the format itself, plus the widest width or precision
+	// of each conversion, plus each argument's length.
+	wrap("string", "format", func(L *lua.LState) uint64 {
+		f, _ := L.Get(1).(lua.LString)
+		s := string(f)
+		total := uint64(len(s))
+		arg := 2
+		for i := 0; i < len(s); i++ {
+			if s[i] != '%' {
+				continue
+			}
+			i++
+			if i < len(s) && s[i] == '%' {
+				continue
+			}
+			var widest, cur uint64
+			for i < len(s) && (s[i] == '-' || s[i] == '+' || s[i] == ' ' || s[i] == '#' || s[i] == '.' || (s[i] >= '0' && s[i] <= '9')) {
+				if s[i] >= '0' && s[i] <= '9' {
+					if cur = cur*10 + uint64(s[i]-'0'); cur > 1<<40 {
+						cur = 1 << 40
+					}
+				} else {
+					widest, cur = max(widest, cur), 0
+				}
+				i++
+			}
+			widest = max(widest, cur)
+			total += widest + strLen(L, arg)
+			arg++
+		}
+		return total
+	})
 	wrap("string", "rep", func(L *lua.LState) uint64 {
 		return mul(strLen(L, 1), count(L, 2))
 	})

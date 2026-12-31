@@ -156,6 +156,11 @@ func ValidateWebhookTarget(t WebhookTarget) error {
 				return errors.New("invalid or conflicting ntfy credentials")
 			}
 		}
+		// A Discord webhook URL is itself the secret (token in the path), so
+		// it never goes over plain HTTP (audit shared M1).
+		if t.Kind == WebhookDiscord && u.Scheme != "https" {
+			return errors.New("discord webhook needs HTTPS")
+		}
 		if (t.NtfyToken != "" || u.User != nil) && u.Scheme != "https" {
 			return errors.New("credentials require HTTPS")
 		}

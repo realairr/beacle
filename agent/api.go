@@ -78,7 +78,9 @@ func (s *APIServer) Routes() http.Handler {
 	a := s.auth
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		jsonOut(w, 200, map[string]any{"ok": true, "version": AgentVersion})
+		// Unauthenticated: no version here (agent M5). The version reaches the
+		// panel over the authenticated tunnel.
+		jsonOut(w, 200, map[string]any{"ok": true})
 	})
 
 	// Self-measurement. Answers "what is this agent spending its time on"
