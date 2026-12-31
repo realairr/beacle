@@ -209,6 +209,7 @@ func (s *sqlScan) run(ctx context.Context) error {
 			err = s.comment() // no text goes on past one of these
 		case s.my && c == '*' && s.next("/"): // the end of /*!40101 … */
 			_, _ = s.br.Discard(1)
+			s.keep(' ') // /*!…*//*!…*/ must not join into one word
 		case s.my && len(s.stmt) == 0 && (c == 'd' || c == 'D') && s.next("elimiter "):
 			var l []byte
 			l, err = s.line()
@@ -330,7 +331,10 @@ func (s *sqlScan) comment() error {
 			version = min(version*10+int(b[0]-'0'), 1e7)
 		}
 		if version < 999999 {
-			return nil // MySQL runs what is inside
+			// MySQL runs what is inside. The space keeps the words on both
+			// sides of the comment apart.
+			s.keep(' ')
+			return nil
 		}
 	}
 	for depth := 1; depth > 0; {
@@ -445,12 +449,11 @@ func (s *sqlScan) end() error {
 	case server.Match(bare):
 		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	case s.my:
-		// What is in quotes is data. Only the start of a long INSERT matters.
+		// What is in quotes is data. The whole statement is matched: a head
+		// cut at 4 KB let a long run of spaces or a long column list hide the
+		// SELECT after it. The regexps run in linear time, so this is safe.
 		head := q
 		insert := len(q) > 6 && (bytes.EqualFold(q[:6], []byte("INSERT")) || bytes.EqualFold(q[:6], []byte("REPLAC")))
-		if insert {
-			head = q[:min(len(q), 4<<10)]
-		}
 		set := len(q) > 3 && bytes.EqualFold(q[:3], []byte("SET"))
 		if insert || set {
 			quotes := myQuotes
