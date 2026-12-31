@@ -106,6 +106,11 @@ func (t *Tunnel) SetPeer(p Peer) error {
 		fmt.Fprintf(&b, "preshared_key=%s\n", p.PresharedKey.Hex())
 	}
 	if p.Endpoint != "" {
+		// The endpoint goes into the IPC text as-is: a newline in it would add
+		// directives of our own. Only ip:port is accepted (audit 9ffe86a, shared L2).
+		if _, err := netip.ParseAddrPort(p.Endpoint); err != nil {
+			return fmt.Errorf("peer endpoint %q is not ip:port", p.Endpoint)
+		}
 		fmt.Fprintf(&b, "endpoint=%s\n", p.Endpoint)
 	}
 	fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", p.Keepalive)

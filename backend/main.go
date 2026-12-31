@@ -125,7 +125,10 @@ func main() {
 	}
 
 	log.Printf("beacle backend listening on %s (agents via Tailscale: %s)", *addr, base)
-	if err := http.ListenAndServe(*addr, rejectBrowsers(requirePanelToken(panelToken, srv.Routes()))); err != nil {
+	// A header timeout stops a client that opens a connection and never
+	// finishes its request (audit 9ffe86a M5).
+	panel := &http.Server{Addr: *addr, Handler: rejectBrowsers(requirePanelToken(panelToken, srv.Routes())), ReadHeaderTimeout: 10 * time.Second}
+	if err := panel.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
 }

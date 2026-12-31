@@ -69,8 +69,10 @@ var (
 	pgRoleStmt = regexp.MustCompile(`(?s)^(?:ALTER .* OWNER TO|GRANT .* TO|REVOKE .* FROM|SET SESSION AUTHORIZATION) ` + pgAnyName + `(?: WITH GRANT OPTION)?$`)
 	pgForRole  = regexp.MustCompile(`(?s)^ALTER DEFAULT PRIVILEGES FOR ROLE ` + pgAnyName + ` .* (?:TO|FROM) ` + pgAnyName + `(?: WITH GRANT OPTION)?$`)
 	// These two look at the statement without what is in quotes.
-	pgCopyIn   = regexp.MustCompile(`(?i)^COPY\s+[^()\s]+\s*(?:\([^()]*\)\s*)?FROM\s+STDIN\b`)
-	pgQuoted   = regexp.MustCompile(`"[^"]*"|'[^']*'`)
+	pgCopyIn = regexp.MustCompile(`(?i)^COPY\s+[^()\s]+\s*(?:\([^()]*\)\s*)?FROM\s+STDIN\b`)
+	// A doubled quote inside a name ("a""b") is one character, not the end of it
+	// (audit 9ffe86a F-06).
+	pgQuoted   = regexp.MustCompile(`"(?:[^"]|"")*"|'[^']*'`)
 	pgRestrict = regexp.MustCompile(`^\\(?:un)?restrict [A-Za-z0-9]+\s*$`)
 	pgServer   = regexp.MustCompile(`(?is)^(?:ALTER\s+SYSTEM\b|COPY\b.*\b(?:FROM|TO)\s+PROGRAM\b)`)
 	// Settings that change where a text ends, so psql would read the file
@@ -105,6 +107,7 @@ var (
 	myPlainQuotes = regexp.MustCompile("'[^']*'|\"[^\"]*\"|`(?:[^`]|``)*`") // with NO_BACKSLASH_ESCAPES
 	// Changing a setting of the server; reading one is fine.
 	mySetsServer = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:GLOBAL|PERSIST|PERSIST_ONLY)(?:\s*\.\s*|\s+)\w+(?:\s*\.\s*\w+)*\s*:?=`)
+	mySelectWord = regexp.MustCompile(`(?i)\b(?:SELECT|WITH)\b`)
 	myFromSelect = regexp.MustCompile("(?i)^(?:INSERT|REPLACE)\\b[^'\"(]*(?:\\([^'\")]*\\))?\\s*(?:SELECT|WITH)\\b")
 	// Each name, with the database in front of it when it has one.
 	myNames = regexp.MustCompile("(" + myAnyName + ")(\\s*\\.\\s*" + myAnyName + ")?")
@@ -483,6 +486,12 @@ func (s *sqlScan) end() error {
 		case long && (set || bytes.EqualFold(q[:4], []byte("DROP")) || bytes.EqualFold(q[:4], []byte("RENA"))):
 			return foreign()
 		case !myDumped.Match(q) || insert && myFromSelect.Match(head):
+			return foreign()
+		// A subquery anywhere in a VALUES list or a SET reads other tables
+		// (audit 9ffe86a F-03: VALUES ((SELECT …)) slipped past myFromSelect).
+		// Quotes and backtick names are already blanked in head, so a SELECT
+		// or WITH left in it is a real keyword.
+		case (insert || set) && mySelectWord.Match(head):
 			return foreign()
 		case set && mySetsServer.Match(head):
 			return errors.New("this file changes a setting of the database server (" + shortSQL(q) + "); make it again with mysqldump --set-gtid-purged=OFF")

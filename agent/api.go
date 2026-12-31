@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -42,7 +43,10 @@ func jsonErr(w http.ResponseWriter, code int, msg string) {
 func (s *APIServer) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h := r.Header.Get("Authorization")
-		if !strings.HasPrefix(h, "Bearer ") || strings.TrimPrefix(h, "Bearer ") != s.cfg.Token {
+		// An empty configured token must never match, and the comparison
+		// takes the same time whatever the wrong token is (audit 9ffe86a).
+		got := []byte(strings.TrimPrefix(h, "Bearer "))
+		if !strings.HasPrefix(h, "Bearer ") || s.cfg.Token == "" || subtle.ConstantTimeCompare(got, []byte(s.cfg.Token)) != 1 {
 			jsonErr(w, http.StatusUnauthorized, "invalid token")
 			return
 		}

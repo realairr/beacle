@@ -392,7 +392,9 @@ func (e *dbEngine) sql(db, script string) ([][]string, error) {
 // safe to quote and to put in a file name's place.
 var (
 	dbNewName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`)
-	dbOldName = regexp.MustCompile("^[^\\x00-\\x1f\\\\'\"`/]{1,64}$")
+	// No $: pgGrant puts the name inside a $beacle$ quoted block, and a $beacle$
+	// in the name would end that block early (audit 9ffe86a F-07).
+	dbOldName = regexp.MustCompile("^[^\\x00-\\x1f\\\\'\"`/$]{1,64}$")
 )
 
 func checkNewName(what, s string) error {
