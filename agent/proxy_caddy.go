@@ -599,8 +599,12 @@ func (a *caddyAdapter) writeSite(m caddySiteMeta) error {
 			return fmt.Errorf("%s is already defined as another site; edit that one", m.Domain)
 		}
 	}
-	path := a.sitePath(m.ID)
-	content := []byte(renderCaddySite(m))
+	return a.swap(a.sitePath(m.ID), []byte(renderCaddySite(m)))
+}
+
+// swap changes one config file, unless Caddy could not load the result. Caddy
+// loads every site from one config, so one bad block stops all of them.
+func (a *caddyAdapter) swap(path string, content []byte) error {
 	_, noCaddy := exec.LookPath("caddy")
 	// What was wrong before is not this site's fault, like a {$VAR} that only
 	// the Caddy service has.
@@ -640,7 +644,7 @@ func (a *caddyAdapter) writeSite(m caddySiteMeta) error {
 			return errors.Join(fmt.Errorf("caddy could not start with this config, nothing was changed: %s", now), restore())
 		}
 	}
-	a.lastError = reloadErr.Error()
+	a.lastError = "saved, but Caddy has not loaded it yet: " + reloadErr.Error()
 	return nil
 }
 
@@ -830,7 +834,6 @@ func (a *caddyAdapter) updateCaddyfileRaw(domain, raw string, first caddyBlock) 
 		a.lastError = err.Error()
 		return shared.ProxySite{}, err
 	}
-	a.lastError = ""
 
 	// Report the site back as it now reads on disk — the raw edit may well have
 	// changed the domain, and the panel keys sites by it.
@@ -869,7 +872,6 @@ func (a *caddyAdapter) updateManagedRaw(id, raw string, first caddyBlock) (share
 		a.lastError = err.Error()
 		return shared.ProxySite{}, err
 	}
-	a.lastError = ""
 
 	site := a.siteFromMeta(m)
 	site.RawConfig = raw
@@ -878,25 +880,15 @@ func (a *caddyAdapter) updateManagedRaw(id, raw string, first caddyBlock) (share
 	return site, nil
 }
 
-// writeChecked swaps a config file's contents and then makes Caddy prove the
-// result still works. Caddy loads every site from one config, so a bad block
-// does not break one domain — it stops the server reloading at all. Both
-// failure paths put the previous bytes back before returning.
+// writeChecked is swap for config typed by hand, which is not saved unchecked,
+// and leaves the previous version beside it.
 func (a *caddyAdapter) writeChecked(path string, content []byte) error {
+	if _, err := exec.LookPath("caddy"); err != nil {
+		return fmt.Errorf("this config cannot be checked, so nothing was changed: %w", err)
+	}
 	prev, prevErr := os.ReadFile(path)
-	restore, err := swapFile(path, content)
-	if err != nil {
+	if err := a.swap(path, content); err != nil {
 		return err
-	}
-	if res := a.Validate(); !res.Valid {
-		return errors.Join(fmt.Errorf("caddy rejected this config, nothing was changed: %s", res.Output), restore())
-	}
-	if err := a.Reload(); err != nil {
-		// Validation passes on config that still cannot load — a duplicate site
-		// address or a cert that cannot be issued only shows up here.
-		back := restore()
-		_ = a.Reload()
-		return errors.Join(fmt.Errorf("caddy failed to reload, previous config restored: %v", err), back)
 	}
 	if prevErr == nil {
 		_ = os.WriteFile(path+".bak", prev, 0o644)

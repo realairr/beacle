@@ -122,6 +122,9 @@ func (m *dbManager) cancelJob(id string) error {
 	defer m.mu.Unlock()
 	for _, j := range m.jobs {
 		if j.ID == id && j.Running {
+			if j.Phase == "drop" {
+				return &fsError{409, "too late: the backup is made and the database is being deleted"}
+			}
 			j.cancel()
 			return nil
 		}
@@ -1396,6 +1399,9 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 			return fmt.Errorf("the restore failed (%w) and putting the old state back failed too (%w). %s", err, back, j.note.byHand())
 		}
 		_ = m.mark(j, func(k *dbMark) { k.Safe = "" })
+		if ctx.Err() != nil {
+			return errors.New("cancelled, and the old state was put back from the safety copy")
+		}
 		return fmt.Errorf("the restore failed, so the old state was put back from the safety copy: %w", err)
 	}
 	if err := m.mark(j, func(k *dbMark) { k.Safe = "" }); err != nil {
@@ -1808,7 +1814,14 @@ func (m *dbManager) undo(ctx context.Context, j *dbJob, file string, k dbMark) {
 		})
 	}
 	tries := 0
-	for range 60 {
+	// A half replaced database is waited for however long its server is down;
+	// nothing else may be started on it meanwhile.
+	for i := 0; i < 60 || k.Safe != ""; i++ {
+		if ctx.Err() != nil {
+			_ = m.mark(j, func(n *dbMark) { n.Failed = true })
+			end("cancelled before the old state was put back. " + k.byHand())
+			return
+		}
 		e, err := m.engine(k.Job.Engine)
 		if err == nil && k.Safe != "" {
 			if err = e.summary(); err == nil {
@@ -1849,7 +1862,9 @@ func (m *dbManager) undo(ctx context.Context, j *dbJob, file string, k dbMark) {
 			_ = os.Remove(file)
 			return
 		}
-		time.Sleep(10 * time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+		}
 	}
-	end("the agent stopped while it replaced this database, and the database server does not answer. Restart the Beacle agent when it runs again")
 }

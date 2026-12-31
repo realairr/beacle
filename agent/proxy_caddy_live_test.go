@@ -20,6 +20,7 @@ func TestBadSiteOnRealCaddy(t *testing.T) {
 	a := &caddyAdapter{dir: "/etc/caddy/beacle.d", caddyfile: file}
 	service := func(do string) {
 		t.Helper()
+		_ = exec.Command("systemctl", "reset-failed", "caddy").Run() // systemd allows five starts in ten seconds
 		if out, err := exec.Command("systemctl", do, "caddy").CombinedOutput(); err != nil {
 			t.Fatal(string(out))
 		}
@@ -58,6 +59,20 @@ func TestBadSiteOnRealCaddy(t *testing.T) {
 			t.Fatalf("%s: update kept", state)
 		}
 		bad.Domain = "b.example.com"
+		// Typed by hand.
+		raw, _ := os.ReadFile(a.sitePath(site.ID))
+		if _, err := a.UpdateSiteRaw(site.ID, "http://a.example.com {\n\tbasic_auth {\n\t\tu not-a-hash\n\t}\n}"); err == nil {
+			t.Fatalf("%s: bad raw config kept", state)
+		}
+		if now, _ := os.ReadFile(a.sitePath(site.ID)); string(now) != string(raw) {
+			t.Fatalf("%s: raw config changed", state)
+		}
+		if _, err := a.UpdateSiteRaw(site.ID, "http://a.example.com {\n\trespond hi\n}"); err != nil {
+			t.Fatalf("%s: good raw config: %v", state, err)
+		}
+		if state == "restart" != (a.lastError == "") {
+			t.Fatalf("%s: %q", state, a.lastError)
+		}
 		service("restart")
 	}
 

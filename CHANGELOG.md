@@ -13,6 +13,8 @@
 - A MariaDB or MySQL restore whose data is in, but where setting the rights fails, says so instead of putting the old data back.
 - A failed PostgreSQL restore no longer leaves the roles it made for the file.
 - A site from the proxy form that Caddy cannot load, for example with a bad password hash, is refused and the previous config put back. Until now it stayed on disk and the next Caddy restart took every site down.
+- Config typed by hand can be saved while Caddy is stopped, and checking it no longer creates access logs Caddy cannot write to.
+- A delete that is already dropping the database says it is too late to cancel, instead of agreeing and deleting anyway.
 - The proxy form no longer refuses a good site because of a variable only the Caddy service has, and two changes at once no longer get in each other's way.
 
 ## 2.3.6 — 2026-12-31

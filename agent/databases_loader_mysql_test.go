@@ -105,6 +105,26 @@ func testMyReplace(t *testing.T, m *dbManager, e *dbEngine, sql func(string) str
 			t.Fatal("the note is left")
 		}
 
+		// Cancelled before the server answers: nothing is touched, apps stay out.
+		_, mark = stop()
+		m.jobs = nil
+		b, _ := os.ReadFile(mark)
+		if err := os.WriteFile(mark, []byte(strings.ReplaceAll(string(b), `"engine":"`, `"engine":"gone-`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.recoverInterrupted()
+		waiting := m.jobList()[0]
+		if !waiting.Running {
+			t.Fatal("gave up on a server that is down")
+		}
+		if err := m.cancelJob(waiting.ID); err != nil {
+			t.Fatal(err)
+		}
+		if r := wait(waiting, nil); !strings.Contains(r.Error, "cancelled before") || !locked() {
+			t.Fatalf("cancelled: %q, locked %v", r.Error, locked())
+		}
+		_ = os.Remove(mark)
+
 		// Someone unlocked the app: their work must not be replaced.
 		_, _ = stop()
 		sql("ALTER USER swap@localhost ACCOUNT UNLOCK;")
@@ -121,7 +141,7 @@ func testMyReplace(t *testing.T, m *dbManager, e *dbEngine, sql func(string) str
 		if err := os.WriteFile(safe, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := os.ReadFile(mark)
+		b, _ = os.ReadFile(mark)
 		if err := os.WriteFile(mark, []byte(strings.Replace(string(b), `"safe"`, `"failed":true,"safe"`, 1)), 0o600); err != nil {
 			t.Fatal(err)
 		}
