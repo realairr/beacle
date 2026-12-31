@@ -106,7 +106,8 @@ var (
 	myPlainQuotes = regexp.MustCompile("'[^']*'|\"[^\"]*\"|`(?:[^`]|``)*`") // with NO_BACKSLASH_ESCAPES
 	// Changing a setting of the server; reading one is fine.
 	mySetsServer = regexp.MustCompile(`(?i)(?:^SET|,)\s*(?:@@)?(?:GLOBAL|PERSIST|PERSIST_ONLY)(?:\s*\.\s*|\s+)\w+(?:\s*\.\s*\w+)*\s*:?=`)
-	mySelectWord = regexp.MustCompile(`(?i)\b(?:SELECT|WITH)\b`)
+	// A dump holds only values; these would fetch some from elsewhere.
+	mySelectWord = regexp.MustCompile(`(?i)\b(?:(?:SELECT|WITH)\b|LOAD_FILE\s*\()`)
 	myFromSelect = regexp.MustCompile("(?i)^(?:INSERT|REPLACE)\\b[^'\"(]*(?:\\([^'\")]*\\))?\\s*(?:SELECT|WITH)\\b")
 	// Each name, with the database in front of it when it has one.
 	myNames = regexp.MustCompile("(" + myAnyName + ")(\\s*\\.\\s*" + myAnyName + ")?")

@@ -218,7 +218,9 @@ var (
 
 func dbBadDir(dir string) bool {
 	// Agent and system locations too (audit F-08).
-	return dir == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt/beacle-agent", "/var/lib/beacle"}, func(bad string) bool {
+	return dir == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt/beacle-agent", "/var/lib/beacle",
+		// A folder in here is a database to MySQL, or in the way of PostgreSQL.
+		"/var/lib/mysql", "/var/lib/postgresql", "/var/lib/pgsql"}, func(bad string) bool {
 		return dir == bad || strings.HasPrefix(dir, bad+"/")
 	})
 }
