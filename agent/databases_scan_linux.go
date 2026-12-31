@@ -23,8 +23,9 @@ import (
 // It takes the kinds of statements pg_dump and mysqldump write, and catches
 // files made for something else than one database and commands for the client
 // program. It is no sandbox, what a trigger or function in the file does is
-// not looked at: a restore runs as the database
-// administrator, and SQL can do whatever that account can.
+// not looked at: that is why a PostgreSQL file Beacle did not make is loaded
+// without administrator rights (databases_loader_linux.go). A MySQL restore
+// still runs as root.
 type sqlScan struct {
 	br *bufio.Reader
 	my bool
@@ -44,6 +45,11 @@ type sqlScan struct {
 	texts    [][2]int // where in stmt the quoted texts and names are
 	cut      bool     // line() dropped the end of the last line
 	in       *nulReader
+	start    int64 // where in the file stmt began
+
+	// What a load without administrator rights needs (PostgreSQL).
+	aside      []sqlAside
+	extensions []string
 
 	complete bool // the closing line of a dump was there
 	roles    map[string]bool
@@ -125,6 +131,9 @@ func shortSQL(b []byte) string { return string(b[:min(len(b), 60)]) }
 
 func (s *sqlScan) keep(b byte) {
 	s.last = [2]byte{s.last[1], b}
+	if len(s.stmt) == 0 && !isSpace(b) {
+		s.start = s.at() - 1
+	}
 	if len(s.stmt) < sqlKeep && (len(s.stmt) > 0 || !isSpace(b)) {
 		s.stmt = append(s.stmt, b)
 	}
@@ -484,6 +493,7 @@ func (s *sqlScan) end() error {
 	case pgAccounts.Match(q) && !pgUserMapping.Match(q) || pgGrantStmt.Match(q) && !pgOn.Match(pgQuoted.ReplaceAll(q, []byte(`q`))):
 		return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
 	default:
+		s.note(q)
 		if pgAtomic.Match(q) {
 			bare = unquoted(q, texts)
 			// A column or argument can be called "begin atomic" too; the
@@ -616,10 +626,15 @@ func newSQLScan(r io.Reader, kind string) *sqlScan {
 type nulReader struct {
 	r     io.Reader
 	found bool
+	n     int64
 }
+
+// at is how far into the file the scan stands.
+func (s *sqlScan) at() int64 { return s.in.n - int64(s.br.Buffered()) }
 
 func (n *nulReader) Read(p []byte) (int, error) {
 	read, err := n.r.Read(p)
+	n.n += int64(read)
 	n.found = n.found || bytes.IndexByte(p[:read], 0) >= 0
 	return read, err
 }

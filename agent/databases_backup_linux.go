@@ -743,6 +743,9 @@ type dbFile struct {
 	// databases it writes to by name (MySQL)
 	dbs  []string
 	meta *shared.DBBackup
+	// for a load without administrator rights (PostgreSQL)
+	aside      []sqlAside
+	extensions []string
 	// The checked file stays open, so what is loaded is what was checked even
 	// if another one takes its name meanwhile.
 	held *os.File
@@ -864,6 +867,7 @@ func checkDBFile(ctx context.Context, p, kind string, count *atomic.Int64) (_ *d
 	f.raw = raw.Load()
 	f.roles = sortedNames(scan.roles, "PUBLIC", "CURRENT_USER", "SESSION_USER")
 	f.dbs = sortedNames(scan.dbs)
+	f.aside, f.extensions = scan.aside, scan.extensions
 	return f, nil
 }
 
@@ -873,6 +877,9 @@ func (e *dbEngine) load(ctx context.Context, j *dbJob, f *dbFile, db string) err
 		return err
 	}
 	defer h.Close()
+	if e.login != nil {
+		r = &blankReader{r: r, aside: f.aside}
+	}
 	args := e.clientArgs(db)
 	if e.Kind == shared.DBMySQL {
 		// Without these the client itself runs "system …" lines and reads local
@@ -1044,7 +1051,18 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err := e.pgCreateLike(target, like); err != nil {
 		return err
 	}
-	if err := e.load(ctx, j, f, target); err != nil {
+	// Only a backup Beacle noted as its own is loaded as the administrator.
+	if m.records()[f.path] != "" {
+		err = e.load(ctx, j, f, target)
+	} else {
+		loader := pgLoaderPrefix + dbRandom(4)
+		if err = m.mark(j, func(k *dbMark) { k.Loader = loader }); err == nil {
+			// Runs after the database is dropped, if it comes to that.
+			defer func() { _ = e.pgDropLoader(loader) }()
+			err = e.loadForeign(ctx, j, f, target, loader)
+		}
+	}
+	if err != nil {
 		return errors.Join(err, e.pgDrop(target))
 	}
 	if _, err := e.sql(target, "ANALYZE;"); err != nil {
@@ -1469,6 +1487,8 @@ type dbMark struct {
 	Accounts []string `json:"accounts,omitempty"`
 	// Trial is a database made only to load a file into.
 	Trial string `json:"trial,omitempty"`
+	// Loader is the user made to load a file without administrator rights.
+	Loader string `json:"loader,omitempty"`
 }
 
 func (m *dbManager) markFile(id string) string {
@@ -1537,6 +1557,9 @@ func (m *dbManager) undo(file string, k dbMark) {
 			} else {
 				_, err = e.sql("", "DROP DATABASE IF EXISTS "+myIdent(k.Trial)+";")
 			}
+		}
+		if err == nil && strings.HasPrefix(k.Loader, pgLoaderPrefix) {
+			err = e.pgDropLoader(k.Loader)
 		}
 		if err == nil && len(k.Accounts) > 0 {
 			_, err = e.sql("", myLock(k.Accounts, "UNLOCK"))

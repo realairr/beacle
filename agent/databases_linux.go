@@ -32,7 +32,8 @@ import (
 
 type dbEngine struct {
 	shared.DBEngine
-	socket string // system service: unix socket (MySQL) or its directory (PostgreSQL)
+	socket string   // system service: unix socket (MySQL) or its directory (PostgreSQL)
+	login  *dbLogin // set only to load a file as another user (PostgreSQL)
 }
 
 type dbManager struct {
@@ -229,10 +230,23 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 	if pg {
 		tool = map[string]string{"client": "psql", "dump": "pg_dump"}[tool]
 	}
+	if l := e.login; l != nil {
+		// Later options win over the ones for the administrator.
+		extra := []string{"-U", l.user}
+		if l.tcp {
+			extra = append(extra, "-h", "127.0.0.1")
+		}
+		args = append(extra, args...)
+	}
 	if e.Container != "" {
 		argv := []string{"exec", "-i"}
 		if pg && query {
 			argv = append(argv, "-e", pgOwnNames)
+		}
+		if e.login != nil {
+			// Not as root: psql also runs programs a file may name. The
+			// password comes from the environment, not the command line.
+			argv = append(argv, "-u", "65534:65534", "-e", "PGPASSWORD")
 		}
 		argv = append(argv, e.Container, "sh", "-c")
 		if pg {
@@ -240,7 +254,11 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 		} else {
 			argv = append(argv, mysqlInContainer, "sh", tool, "-uroot")
 		}
-		return exec.CommandContext(ctx, "docker", append(argv, args...)...), nil
+		c := exec.CommandContext(ctx, "docker", append(argv, args...)...)
+		if e.login != nil {
+			c.Env = append(os.Environ(), "PGPASSWORD="+e.login.password)
+		}
+		return c, nil
 	}
 	if !pg {
 		names := []string{"mariadb", "mysql"}
@@ -262,6 +280,15 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 	c.Dir, c.Env = "/", os.Environ()
 	if query {
 		c.Env = append(c.Env, pgOwnNames)
+	}
+	if l := e.login; l != nil {
+		c.Env = append(c.Env, "PGPASSWORD="+l.password, "PGUSER="+l.user, "HOME=/")
+		if os.Geteuid() == 0 {
+			// As nobody: psql also runs programs a file may name, and as the
+			// database's account that would be the administrator again.
+			c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		}
+		return c, nil
 	}
 	if os.Geteuid() == 0 {
 		// Peer authentication wants the postgres account itself: whoever

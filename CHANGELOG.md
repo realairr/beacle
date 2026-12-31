@@ -11,6 +11,7 @@
 - An SSH connection nobody has signed in on no longer stops you from blocking its address.
 - A dump that ends inside a function body is refused, and Temporary login ignores server addresses that could run a command.
 - A database restore now splits a PostgreSQL dump the way `psql` does, so a crafted file cannot hide a command from the check.
+- A PostgreSQL file Beacle did not make is now loaded by a new user with no rights outside the new database, and `psql` runs as `nobody`, so the file cannot read other databases or run commands on the server. Its backups are restored as before. Such a file cannot make things owned by an administrator (they stay with a `beacle_files_…` user) or add C functions or event triggers, and the server has to let a new user sign in with a password.
 - A plugin's default address stays no permission after its settings are saved, installing a plugin that reads `/proc/self`, `/run` or `/dev` is marked dangerous, and the command Temporary login shows cannot carry a command from the server.
 
 ## 2.3.5 — 2026-12-26
