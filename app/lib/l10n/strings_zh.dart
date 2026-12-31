@@ -1167,7 +1167,7 @@ const _zh = <String, String>{
   'dbStepBack': '{db} 将获得 {when} 的数据。名称、地址和用户不变。',
   'dbStepCopy': 'Beacle 会创建 {copy} 并填入 {when} 的数据。',
   'dbStepUntouched': '其他一切照常运行，应用不会察觉。',
-  'dbTrustFile': '该文件会以数据库管理员身份执行。请只恢复你信任的文件。',
+  'dbTrustFile': '请只恢复你信任的文件。PostgreSQL 以非管理员权限加载，MariaDB 和 MySQL 以管理员身份加载。',
   'dbNewDbName': '新数据库的名称',
   'dbFromFile': '从文件恢复',
   'dbWhereFile': '文件在哪里',
