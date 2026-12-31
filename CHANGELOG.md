@@ -1,13 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Fixed
-
-- A Beacle backup of a MariaDB or MySQL database that came from a foreign file works again when it is restored under another name or on another server. In 2.3.6 its views, triggers and procedures failed there for lack of rights.
-- The proxy form refuses a domain another site already has, and any other config Caddy cannot start with, instead of leaving it on disk where the next Caddy restart would take every site down.
-- Restoring a file with triggers on MySQL 8 with the binary log on says which server setting is in the way.
-
 ## 2.3.6 — 2026-12-31
 
 ### Security
@@ -24,6 +16,12 @@
 - A plugin's default address stays no permission after its settings are saved, installing a plugin that reads `/proc/self`, `/run` or `/dev` is marked dangerous, and the command Temporary login shows cannot carry a command from the server.
 - A MariaDB or MySQL file Beacle did not make is now loaded by a new user with rights on that one database only, so a trigger inside it can no longer read or change other databases. Views, triggers, routines and events from it run with the rights of that locked `beacle_files_…` user; deleting it stops them from working. Beacle's own backups load as before. On MySQL 8 with the binary log on, a file with triggers or functions needs `log_bin_trust_function_creators` switched on.
 - An audit of the agent, panel, plugins and app closed more gaps: the MySQL restore check can no longer be passed with split comments, long statements or `LOAD_FILE`, a stored file Beacle did not record is sent to another server as a foreign one, backups cannot go into system folders such as `/usr`, `/var/lib/beacle` or the data folders of MySQL and PostgreSQL, webhook and tunnel addresses are checked, and request sizes are limited.
+
+### Fixed
+
+- A Beacle backup of a MariaDB or MySQL database that came from a foreign file works again when it is restored under another name or on another server. In the first build of 2.3.6 its views, triggers and procedures failed there for lack of rights: update, then restore that copy again.
+- The proxy form refuses a domain another site already has, and any other config Caddy cannot start with, instead of leaving it on disk where the next Caddy restart would take every site down.
+- Restoring a file with triggers on MySQL 8 with the binary log on says which server setting is in the way.
 
 ## 2.3.5 — 2026-12-26
 
