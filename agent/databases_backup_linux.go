@@ -1268,7 +1268,12 @@ func (e *dbEngine) pgSwap(db, aside, target string) error {
 func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, req shared.DBRestoreRequest) (err error) {
 	create := "CREATE DATABASE " + myIdent(req.Database)
 	drop := "DROP DATABASE IF EXISTS " + myIdent(req.Database) + ";"
-	asRoot := func(ctx context.Context, f *dbFile, db string) error { return e.load(ctx, j, f, db) }
+	asRoot := func(ctx context.Context, f *dbFile, db string) error {
+		if err := e.load(ctx, j, f, db); err != nil || db != req.Database {
+			return err
+		}
+		return e.myKeepLoaders(db)
+	}
 	load := asRoot
 	if m.records()[f.path] == "" {
 		name := dbLoaderPrefix + dbRandom(4)

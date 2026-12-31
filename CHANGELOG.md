@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A Beacle backup of a MariaDB or MySQL database that came from a foreign file works again when it is restored under another name or on another server. In 2.3.6 its views, triggers and procedures failed there for lack of rights.
+- The proxy form refuses a domain another site already has, and any other config Caddy cannot start with, instead of leaving it on disk where the next Caddy restart would take every site down.
+- Restoring a file with triggers on MySQL 8 with the binary log on says which server setting is in the way.
+
 ## 2.3.6 — 2026-12-31
 
 ### Security

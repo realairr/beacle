@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os/exec"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,5 +63,52 @@ func TestUpdateSiteRefusesCaddyfileBackedIDs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "defined in") {
 		t.Errorf("unhelpful error: %v", err)
+	}
+}
+
+func TestSameDomainTwiceInTheForm(t *testing.T) {
+	dir := t.TempDir()
+	a := &caddyAdapter{dir: filepath.Join(dir, "beacle.d"), caddyfile: filepath.Join(dir, "Caddyfile")}
+	files := func() int {
+		f, _ := os.ReadDir(a.dir)
+		return len(f)
+	}
+	req := shared.ProxySiteRequest{Domain: "a.example.com", Upstream: "3000", EnableSSL: true}
+	first, err := a.AddSite(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Domain = "A.example.com"
+	if _, err := a.AddSite(req); err == nil || files() != 1 {
+		t.Fatalf("a second site for the same domain: %v, %d files", err, files())
+	}
+	// Saving a site again is no clash with itself; renaming onto another is.
+	req.Domain = "a.example.com"
+	if _, err := a.UpdateSite(first.ID, req); err != nil {
+		t.Fatal(err)
+	}
+	req.Domain = "b.example.com"
+	second, err := a.AddSite(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Domain = "a.example.com"
+	if _, err := a.UpdateSite(second.ID, req); err == nil {
+		t.Fatal("renamed onto another site's domain")
+	}
+	// Only Caddy itself sees this one: the www redirect of a third site.
+	if _, err := exec.LookPath("caddy"); err != nil {
+		t.Skip("no caddy")
+	}
+	req.Domain = "www.a.example.com"
+	if _, err := a.AddSite(req); err != nil {
+		t.Fatal(err)
+	}
+	req.Domain, req.RedirectWWW = "a.example.com", true
+	if _, err := a.UpdateSite(first.ID, req); err == nil || files() != 3 {
+		t.Fatalf("clashing www redirect: %v, %d files", err, files())
+	}
+	if res := a.Validate(); !res.Valid {
+		t.Fatal(res.Output)
 	}
 }

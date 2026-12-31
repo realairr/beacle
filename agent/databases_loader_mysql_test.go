@@ -76,7 +76,7 @@ func TestLoaderOnMySQL(t *testing.T) {
 		}
 		return out
 	}
-	for _, db := range []string{"src_db", "copy_db", "own_db", "evil_db", "victim"} {
+	for _, db := range []string{"src_db", "copy_db", "own_db", "again_db", "evil_db", "victim"} {
 		sql("DROP DATABASE IF EXISTS " + db + ";")
 	}
 	loaders := "SELECT concat(user, '@', host) FROM mysql.user WHERE left(user, 13) = 'beacle_files_';"
@@ -164,6 +164,27 @@ CREATE DEFINER=shop@localhost SQL SECURITY DEFINER VIEW v AS SELECT a FROM t;`);
 	}
 	if got := definers("own_db"); got != "root@localhost shop@localhost" {
 		t.Fatalf("own definers: %s", got)
+	}
+
+	// Beacle's backup of a database that came from somewhere else works under
+	// another name, also where its loading user does not exist.
+	j = wait(m.backup(e, shared.DBBackupRequest{Database: "copy_db"}))
+	if j.Error != "" {
+		t.Fatal(j.Error)
+	}
+	for _, gone := range []bool{false, true} {
+		if gone {
+			for _, u := range strings.Fields(sql(loaders)) {
+				sql("DROP USER " + myUser(u) + ";")
+			}
+		}
+		if r := restore(j.Backup.Path, "again_db", gone); r.Error != "" {
+			t.Fatal(r.Error)
+		}
+		sql("INSERT INTO again_db.t VALUES (4, 'w');")
+		if got := sql(strings.ReplaceAll(content, "%", "again_db")); got != "4|4|4|7" {
+			t.Fatalf("user gone %v: %s", gone, got)
+		}
 	}
 
 	before := len(strings.Fields(sql(loaders)))

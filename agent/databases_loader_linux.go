@@ -265,7 +265,49 @@ func (e *dbEngine) myLoadAs(ctx context.Context, j *dbJob, as *dbEngine, f *dbFi
 		return err
 	}
 	if err := as.load(ctx, j, f, db); err != nil {
+		if strings.Contains(err.Error(), "log_bin_trust_function_creators") {
+			return errors.New("this file has triggers or functions, and this server lets only an administrator make them while its binary log is on; run SET GLOBAL log_bin_trust_function_creators = 1 on it, restore again, then set it back to 0")
+		}
 		return fmt.Errorf("the file is loaded without administrator rights, and that failed: %w", err)
+	}
+	return nil
+}
+
+var myLoaderName = regexp.MustCompile(`^(` + dbLoaderPrefix + `\w+)@localhost$`)
+
+// myKeepLoaders gives the loading users that views, triggers and routines in db
+// run as their rights on it. Beacle's own backup names them, but it may be
+// restored under another name, or on a server that never had them.
+// shortcut: such a user then has rights on each database restored from that backup; to part them, give every restore its own definer
+func (e *dbEngine) myKeepLoaders(db string) error {
+	is := " = " + sqlText(db) + ";\n"
+	rows, err := e.sql("", "SELECT DISTINCT definer FROM information_schema.views WHERE table_schema"+is+
+		"SELECT DISTINCT definer FROM information_schema.triggers WHERE trigger_schema"+is+
+		"SELECT DISTINCT definer FROM information_schema.routines WHERE routine_schema"+is+
+		"SELECT DISTINCT definer FROM information_schema.events WHERE event_schema"+is)
+	if err != nil {
+		return err
+	}
+	done := map[string]bool{}
+	for _, r := range rows {
+		hit := myLoaderName.FindStringSubmatch(r[0])
+		if hit == nil || done[hit[1]] {
+			continue
+		}
+		done[hit[1]] = true
+		have, err := e.sql("", "SELECT count(*) FROM mysql.user WHERE host = 'localhost' AND user = "+sqlText(hit[1])+";")
+		if err != nil {
+			return err
+		}
+		if len(have) == 1 && have[0][0] == "0" {
+			if _, err := e.myLoader(hit[1]); err != nil {
+				return err
+			}
+			_, _ = e.sql("", "ALTER USER "+myLoaderUser(hit[1])+" ACCOUNT LOCK;")
+		}
+		if _, err := e.sql("", myGrant(db, hit[1]+"@localhost", shared.DBFull)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -578,7 +578,7 @@ func (a *caddyAdapter) AddSite(req shared.ProxySiteRequest) (shared.ProxySite, e
 		return shared.ProxySite{}, err
 	}
 	m := metaFromRequest(randomID(), req)
-	if err := os.WriteFile(a.sitePath(m.ID), []byte(renderCaddySite(m)), 0o644); err != nil {
+	if err := a.writeSite(m); err != nil {
 		return shared.ProxySite{}, err
 	}
 	if err := a.Reload(); err != nil {
@@ -587,6 +587,40 @@ func (a *caddyAdapter) AddSite(req shared.ProxySiteRequest) (shared.ProxySite, e
 		a.lastError = ""
 	}
 	return a.siteFromMeta(m), nil
+}
+
+// writeSite writes a site made in the form, unless that would leave Caddy with a
+// config it cannot start with. Caddy need not be running for this.
+func (a *caddyAdapter) writeSite(m caddySiteMeta) error {
+	files, _ := filepath.Glob(filepath.Join(a.dir, "*.caddy"))
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		// http:// and https:// of one domain may be two sites.
+		if o, _, ok := splitManagedFile(string(b)); ok && o.ID != m.ID && o.EnableSSL == m.EnableSSL &&
+			strings.EqualFold(o.Domain, m.Domain) {
+			return fmt.Errorf("%s is already defined as another site; edit that one", m.Domain)
+		}
+	}
+	path := a.sitePath(m.ID)
+	prev, prevErr := os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(renderCaddySite(m)), 0o644); err != nil {
+		return err
+	}
+	if _, err := exec.LookPath("caddy"); err != nil {
+		return nil
+	}
+	// "adapt" and not "validate", which would create the access log as root,
+	// where Caddy itself cannot write to it.
+	out, err := exec.Command("caddy", "adapt", "--config", a.caddyfile, "--adapter", "caddyfile").CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if prevErr == nil {
+		_ = os.WriteFile(path, prev, 0o644)
+	} else {
+		_ = os.Remove(path)
+	}
+	return fmt.Errorf("caddy rejected this config, nothing was changed: %s", strings.TrimSpace(string(out)))
 }
 
 func (a *caddyAdapter) UpdateSite(id string, req shared.ProxySiteRequest) (shared.ProxySite, error) {
@@ -607,7 +641,7 @@ func (a *caddyAdapter) UpdateSite(id string, req shared.ProxySiteRequest) (share
 		return shared.ProxySite{}, fmt.Errorf("site %s not found", id)
 	}
 	m := metaFromRequest(id, req)
-	if err := os.WriteFile(path, []byte(renderCaddySite(m)), 0o644); err != nil {
+	if err := a.writeSite(m); err != nil {
 		return shared.ProxySite{}, err
 	}
 	if err := a.Reload(); err != nil {
