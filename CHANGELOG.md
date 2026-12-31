@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.3.6 (unreleased)
+## 2.3.6 — 2026-12-31
 
 ### Security
 
