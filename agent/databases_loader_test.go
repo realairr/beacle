@@ -211,7 +211,8 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT CREATE, USAGE ON SCHEMA public
 		t.Fatal("code from the file ran as the administrator")
 	}
 
-	// Should the check ever miss a psql command, it runs as nobody.
+	// Should the check ever miss a psql command, psql refuses it, or an old one
+	// runs it as nobody.
 	const who = "/tmp/beacle-who"
 	_, _ = onServer("rm -f " + who)
 	sql("", "CREATE ROLE probe LOGIN PASSWORD 'probe-pass';")
@@ -224,12 +225,23 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT CREATE, USAGE ON SCHEMA public
 			t.Logf("tcp %v: %v", tcp, err)
 			continue
 		}
-		if err := as.load(context.Background(), &dbJob{}, &dbFile{path: evil}, "probe"); err != nil {
+		err := as.load(context.Background(), &dbJob{}, &dbFile{path: evil}, "probe")
+		if as.pgRestricts("probe") != (err != nil && strings.Contains(err.Error(), "restricted")) {
 			t.Fatal(err)
 		}
 	}
-	if b, _ := onServer("cat " + who); strings.TrimSpace(string(b)) != "nobody" {
+	want := "nobody"
+	if e.pgRestricts("probe") {
+		want = ""
+	}
+	t.Logf("psql ran the command as %q", want)
+	if b, _ := onServer("cat " + who); strings.TrimSpace(string(b)) != want {
 		t.Fatalf("psql ran as %q", b)
+	}
+	// Nothing of a failed restore stays, roles included.
+	write(evil, []byte(pgHead+"CREATE TABLE public.t (a int);\nALTER TABLE public.t OWNER TO beacle_test_new;\nCREATE TABLE public.t (a int);\n"+pgTail))
+	if j := restore(evil, "evil2", false); j.Error == "" || len(j.NewRoles) != 0 || sql("", "SELECT rolname FROM pg_roles WHERE rolname = 'beacle_test_new';") != "" {
+		t.Fatalf("role left behind: %q %v", j.Error, j.NewRoles)
 	}
 
 	// A backup Beacle made gets every owner back. A function of the database's

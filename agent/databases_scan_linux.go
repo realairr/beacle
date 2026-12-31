@@ -40,6 +40,7 @@ type sqlScan struct {
 	newline  bool
 	depth    int      // PostgreSQL: open parentheses, where ";" ends nothing
 	atomic   bool     // inside a BEGIN ATOMIC function body
+	begins   int      // how many BEGIN and CASE psql counts as open there
 	opens    int      // PostgreSQL: how many parentheses the statement opened
 	texts    [][2]int // where in stmt the quoted texts and names are
 	cut      bool     // line() dropped the end of the last line
@@ -76,9 +77,14 @@ var (
 	pgServer   = regexp.MustCompile(`(?is)^(?:ALTER\s+SYSTEM\b|COPY\b.*\b(?:FROM|TO)\s+PROGRAM\b)`)
 	// Settings that change where a text ends, so psql would read the file
 	// differently than this does. pg_dump writes only the harmless ones.
-	pgReading  = regexp.MustCompile(`(?is)^(?:SET\s+NAMES\b|(?:SET|RESET|SELECT)\b.*(?:standard_conforming_strings|client_encoding))`)
-	pgHarmless = regexp.MustCompile(`(?i)^SET\s+(?:standard_conforming_strings\s*(?:=|TO)\s*'?on'?|client_encoding\s*(?:=|TO)\s*'?(?:UTF-?8|UNICODE|SQL_ASCII|LATIN-?\d+|ISO[-_]?8859[-_]\d+|WIN(?:866|874|125\d)|KOI8[-_]?[RU]?|EUC[-_]\w+)'?)$`)
-	pgWholeDB  = regexp.MustCompile(`(?i)^(?:CREATE|DROP|ALTER)\s+DATABASE\b`)
+	pgReading = regexp.MustCompile(`(?is)^(?:SET\s+NAMES\b|(?:SET|RESET|SELECT)\b.*(?:standard_conforming_strings|client_encoding)|(?:SET|RESET)\b.*U&["']|RESET\s+ALL\b)`)
+	// The one setting a dump changes by calling a function, with its name plainly
+	// written: a computed one could be any.
+	pgSetConfig = regexp.MustCompile(`(?i)^SELECT\s+pg_catalog\.set_config\s*\(\s*'\w+'\s*,\s*'[^'\\]*'\s*,\s*(?:true|false)\s*\)$`)
+	pgFunction  = regexp.MustCompile(`(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b`)
+	pgWord      = regexp.MustCompile(`[A-Za-z_\x{80}-\x{10ffff}][\w$\x{80}-\x{10ffff}]*`)
+	pgHarmless  = regexp.MustCompile(`(?i)^SET\s+(?:standard_conforming_strings\s*(?:=|TO)\s*'?on'?|client_encoding\s*(?:=|TO)\s*'?(?:UTF-?8|UNICODE|SQL_ASCII|LATIN-?\d+|ISO[-_]?8859[-_]\d+|WIN(?:866|874|125\d)|KOI8[-_]?[RU]?|EUC[-_]\w+)'?)$`)
+	pgWholeDB   = regexp.MustCompile(`(?i)^(?:CREATE|DROP|ALTER)\s+DATABASE\b`)
 
 	// What pg_dump writes. Anything else was put there by hand.
 	pgDumped = regexp.MustCompile(`(?i)^(?:(?:SET|RESET|CREATE|ALTER|COMMENT|GRANT|REVOKE|DROP|INSERT|BEGIN|COMMIT|START\s+TRANSACTION|SECURITY\s+LABEL|REFRESH\s+MATERIALIZED\s+VIEW)\b|` +
@@ -192,6 +198,10 @@ func (s *sqlScan) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if !s.my && c == '\v' {
+			// Space to PostgreSQL 16 and later, not to the ones before.
+			return errors.New("this file holds a vertical tab outside a text, which pg_dump does not write")
+		}
 		if isSpace(c) {
 			s.newline = s.newline || c == '\n' || !s.my && c == '\r'
 			s.keep(c)
@@ -227,11 +237,19 @@ func (s *sqlScan) run(ctx context.Context) error {
 		case c == '\'' || c == '"' || s.my && c == '`':
 			esc := c != '`' && !s.noEscape
 			if !s.my {
+				if c == '\'' && (s.last[1]|0x20) == 'e' && s.last[0] >= '0' && s.last[0] <= '9' {
+					// 1e'…' is 1 and E'…' to some versions of psql.
+					return errors.New("this file holds a text glued to a number, which pg_dump does not write")
+				}
 				esc = c == '\'' && (escaped || (s.last[1]|0x20) == 'e' && !inWord(s.last[0]))
 				s.escaped = esc
 			}
 			err = s.quoted(c, esc)
-		case !s.my && c == '$' && !inWord(s.last[1]):
+		case !s.my && c == '$' && inWord(s.last[1]):
+			// After a name it belongs to that, after a number or another $tag$ it
+			// starts a text. pg_dump puts names with "$" in quotes.
+			err = errors.New("this file holds a \"$\" glued to a word, which pg_dump does not write")
+		case !s.my && c == '$':
 			var tag []byte
 			if tag, err = s.pgTag(); tag != nil {
 				err = s.dollar(tag)
@@ -240,10 +258,12 @@ func (s *sqlScan) run(ctx context.Context) error {
 			}
 		case !s.my && c == '\\':
 			_ = s.br.UnreadByte()
+			from := s.at()
 			var l []byte
 			if l, err = s.line(); err == nil && (len(s.stmt) > 0 || s.cut || !pgRestrict.Match(l)) {
 				err = errors.New("this file holds a command for the psql program (" + shortSQL(l) + "), not only SQL; make it again with pg_dump, without -C")
 			}
+			s.aside = append(s.aside, sqlAside{from: from, to: s.at(), command: true})
 		case s.my && c == '@' && !s.next("@"):
 			s.variable()
 			s.keep(c)
@@ -517,8 +537,13 @@ func (s *sqlScan) end() error {
 		}
 	case pgReading.Match(q) && !pgHarmless.Match(q) && !(s.atomic && onlyReads(q)):
 		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
+	case !s.my && !s.atomic && bytes.Contains(bytes.ToLower(q[:min(len(q), 200)]), []byte("set_config")) && bytes.EqualFold(q[:min(len(q), 6)], []byte("SELECT")) && !pgSetConfig.Match(q):
+		return foreign()
 	case s.atomic:
 		s.atomic = !bytes.EqualFold(q, []byte("END"))
+		if err := s.countBegins(q, texts, long); err != nil {
+			return err
+		}
 		// No function body can hold these.
 		if pgAccounts.Match(q) && !pgUserMapping.Match(q) || pgGrantStmt.Match(q) && !pgOn.Match(pgQuoted.ReplaceAll(q, []byte(`q`))) {
 			return errors.New("this file changes the database server, not only one database (" + shortSQL(q) + ")")
@@ -541,6 +566,12 @@ func (s *sqlScan) end() error {
 			}
 			s.atomic = pgAtomic.Match(bare) && pgBody.Match(bare) && !pgNoBody.Match(bare)
 		}
+		if pgFunction.Match(q) {
+			s.begins = 0
+			if err := s.countBegins(q, texts, long); err != nil {
+				return err
+			}
+		}
 		for _, re := range []*regexp.Regexp{pgForRole, pgRoleStmt} {
 			if hit := re.FindSubmatch(q); hit != nil {
 				for _, role := range hit[1:] {
@@ -549,6 +580,33 @@ func (s *sqlScan) end() error {
 				break
 			}
 		}
+	}
+	return nil
+}
+
+// countBegins follows how psql, from version 14 on, finds the end of a function:
+// it counts the bare words BEGIN, CASE and END, also where they are names. The
+// file is refused when that is not where this scan sees the end, because psql
+// would then read COPY data as commands.
+func (s *sqlScan) countBegins(q []byte, texts [][2]int, long bool) error {
+	bare := unquoted(q, texts)
+	for pgParens.Match(bare) {
+		bare = pgParens.ReplaceAll(bare, []byte(" "))
+	}
+	for _, w := range pgWord.FindAll(bare, -1) {
+		switch strings.ToLower(string(w)) {
+		case "begin":
+			s.begins++
+		case "case":
+			if s.begins > 0 {
+				s.begins++
+			}
+		case "end":
+			s.begins = max(s.begins-1, 0)
+		}
+	}
+	if long || s.atomic != (s.begins > 0) {
+		return errors.New("this file holds a function whose end psql would not find (" + shortSQL(q) + ")")
 	}
 	return nil
 }

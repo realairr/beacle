@@ -51,7 +51,12 @@ func newDBManager(cfg *Config) *dbManager {
 	return m
 }
 
-const dbQueryTimeout = 20 * time.Second
+const (
+	dbQueryTimeout = 20 * time.Second
+	// Removing the files of a large database can take minutes, and a client that
+	// gives up does not stop the server from going on with it.
+	dbDropTimeout = 2 * time.Hour
+)
 
 // ---------------------------------------------------------------- discovery
 
@@ -387,7 +392,11 @@ func (t *tail) err(err error) error {
 // database could forge rows with a name, so there a row ends with a NUL, which
 // no value can hold, and fields are split by a marker made up for the call.
 func (e *dbEngine) sql(db, script string) ([][]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dbQueryTimeout)
+	return e.sqlFor(dbQueryTimeout, db, script)
+}
+
+func (e *dbEngine) sqlFor(limit time.Duration, db, script string) ([][]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	if e.Kind == shared.DBPostgres && db == "" {
 		db = "postgres"
@@ -406,7 +415,7 @@ func (e *dbEngine) sql(db, script string) ([][]string, error) {
 	c.Stdin, c.Stdout, c.Stderr = strings.NewReader(script), &out, &stderr
 	if err := c.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, errors.New("the database did not answer in 20 seconds")
+			return nil, fmt.Errorf("the database did not answer in %.0f seconds", limit.Seconds())
 		}
 		return nil, stderr.err(err)
 	}

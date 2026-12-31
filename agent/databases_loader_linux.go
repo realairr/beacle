@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"beacle/shared"
@@ -35,6 +37,7 @@ type sqlAside struct {
 	from, to   int64
 	role, text string
 	always     bool
+	command    bool // a \restrict line of pg_dump, which Beacle writes itself
 }
 
 // sqlExtension is one the administrator adds before the load.
@@ -142,7 +145,8 @@ const dbLoaderPrefix = "beacle_files_"
 // pgDropLoader takes the login away from the loading user and removes it,
 // unless the loaded database still has things only it owns.
 func (e *dbEngine) pgDropLoader(role string) error {
-	_, err := e.sql("", "ALTER ROLE "+pgIdent(role)+" NOLOGIN PASSWORD NULL;")
+	_, err := e.sql("", "ALTER ROLE "+pgIdent(role)+" NOLOGIN PASSWORD NULL;\n"+
+		"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = "+sqlText(role)+";")
 	_, _ = e.sql("", "DROP ROLE "+pgIdent(role)+";")
 	return err
 }
@@ -150,6 +154,14 @@ func (e *dbEngine) pgDropLoader(role string) error {
 // errNoLogin says the server does not let a new user sign in with a password,
 // which is up to its pg_hba.conf and to nothing in the database.
 var errNoLogin = errors.New("the server does not let a new user sign in with a password (see pg_hba.conf)")
+
+// pgRestricts tells whether psql knows \restrict, which came with the August
+// 2025 updates. One without it relies on the check of the file, and on running
+// as nobody.
+func (e *dbEngine) pgRestricts(db string) bool {
+	_, err := e.sql(db, "\\restrict beacle\n\\unrestrict beacle\nSELECT 1;")
+	return err == nil
+}
 
 var pgNoLoginText = regexp.MustCompile(`authentication failed|no pg_hba\.conf entry|Connection refused`)
 
@@ -275,37 +287,64 @@ func (e *dbEngine) myLoadAs(ctx context.Context, j *dbJob, as *dbEngine, f *dbFi
 
 var myLoaderName = regexp.MustCompile(`^(` + dbLoaderPrefix + `\w+)@localhost$`)
 
-// myKeepLoaders gives the loading users that views, triggers and routines in db
-// run as their rights on it. Beacle's own backup names them, but it may be
-// restored under another name, or on a server that never had them.
-// shortcut: such a user then has rights on each database restored from that backup; to part them, give every restore its own definer
-func (e *dbEngine) myKeepLoaders(db string) error {
+// myFileUsers lists the loading users that something in db runs as.
+func (e *dbEngine) myFileUsers(db string) ([]string, error) {
 	is := " = " + sqlText(db) + ";\n"
 	rows, err := e.sql("", "SELECT DISTINCT definer FROM information_schema.views WHERE table_schema"+is+
 		"SELECT DISTINCT definer FROM information_schema.triggers WHERE trigger_schema"+is+
 		"SELECT DISTINCT definer FROM information_schema.routines WHERE routine_schema"+is+
 		"SELECT DISTINCT definer FROM information_schema.events WHERE event_schema"+is)
+	var out []string
+	for _, r := range rows {
+		if hit := myLoaderName.FindStringSubmatch(r[0]); hit != nil && !slices.Contains(out, hit[1]) {
+			out = append(out, hit[1])
+		}
+	}
+	return out, err
+}
+
+// mySweepLoaders takes the rights on db from loading users nothing in it runs as
+// any more, and removes those nothing runs as at all. keep is still in use.
+func (e *dbEngine) mySweepLoaders(db, keep string) error {
+	used, err := e.myFileUsers(db)
 	if err != nil {
 		return err
 	}
-	done := map[string]bool{}
+	rows, err := e.sql("", "SELECT user, db FROM mysql.db WHERE host = 'localhost' AND left(user, "+strconv.Itoa(len(dbLoaderPrefix))+") = "+sqlText(dbLoaderPrefix)+";")
 	for _, r := range rows {
-		hit := myLoaderName.FindStringSubmatch(r[0])
-		if hit == nil || done[hit[1]] {
+		if len(r) != 2 || myUnpattern(r[1]) != db || slices.Contains(used, r[0]) {
 			continue
 		}
-		done[hit[1]] = true
-		have, err := e.sql("", "SELECT count(*) FROM mysql.user WHERE host = 'localhost' AND user = "+sqlText(hit[1])+";")
+		_, revokeErr := e.sql("", "REVOKE ALL PRIVILEGES ON "+myIdent(myPattern(db))+".* FROM "+myLoaderUser(r[0])+";")
+		err = errors.Join(err, revokeErr)
+		if r[0] != keep {
+			err = errors.Join(err, e.myDropLoader(r[0]))
+		}
+	}
+	return err
+}
+
+// myKeepLoaders gives the loading users that views, triggers and routines in
+// from run as their rights on db. Beacle's own backup names them, but it may be
+// restored under another name, or on a server that never had them.
+// shortcut: such a user then has rights on each database restored from that backup; to part them, give every restore its own definer
+func (e *dbEngine) myKeepLoaders(from, db string) error {
+	users, err := e.myFileUsers(from)
+	if err != nil {
+		return err
+	}
+	for _, u := range users {
+		have, err := e.sql("", "SELECT count(*) FROM mysql.user WHERE host = 'localhost' AND user = "+sqlText(u)+";")
 		if err != nil {
 			return err
 		}
 		if len(have) == 1 && have[0][0] == "0" {
-			if _, err := e.myLoader(hit[1]); err != nil {
+			if _, err := e.myLoader(u); err != nil {
 				return err
 			}
-			_, _ = e.sql("", "ALTER USER "+myLoaderUser(hit[1])+" ACCOUNT LOCK;")
+			_, _ = e.sql("", "ALTER USER "+myLoaderUser(u)+" ACCOUNT LOCK;")
 		}
-		if _, err := e.sql("", myGrant(db, hit[1]+"@localhost", shared.DBFull)); err != nil {
+		if _, err := e.sql("", myGrant(db, u+"@localhost", shared.DBFull)); err != nil {
 			return err
 		}
 	}

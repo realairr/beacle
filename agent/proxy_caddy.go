@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -581,11 +584,6 @@ func (a *caddyAdapter) AddSite(req shared.ProxySiteRequest) (shared.ProxySite, e
 	if err := a.writeSite(m); err != nil {
 		return shared.ProxySite{}, err
 	}
-	if err := a.Reload(); err != nil {
-		a.lastError = err.Error()
-	} else {
-		a.lastError = ""
-	}
 	return a.siteFromMeta(m), nil
 }
 
@@ -602,25 +600,117 @@ func (a *caddyAdapter) writeSite(m caddySiteMeta) error {
 		}
 	}
 	path := a.sitePath(m.ID)
-	prev, prevErr := os.ReadFile(path)
-	if err := os.WriteFile(path, []byte(renderCaddySite(m)), 0o644); err != nil {
+	content := []byte(renderCaddySite(m))
+	_, noCaddy := exec.LookPath("caddy")
+	// What was wrong before is not this site's fault, like a {$VAR} that only
+	// the Caddy service has.
+	var adapted, valid string
+	if noCaddy == nil {
+		adapted, valid = a.adapt(), a.validateAsCaddy()
+	}
+	restore, err := swapFile(path, content)
+	if err != nil {
 		return err
 	}
-	if _, err := exec.LookPath("caddy"); err != nil {
+	if noCaddy == nil {
+		if now := a.adapt(); now != "" && now != adapted {
+			return errors.Join(fmt.Errorf("caddy rejected this config, nothing was changed: %s", now), restore())
+		}
+	}
+	reloadErr := a.Reload()
+	if reloadErr == nil {
+		a.lastError = ""
 		return nil
 	}
-	// "adapt" and not "validate", which would create the access log as root,
-	// where Caddy itself cannot write to it.
-	out, err := exec.Command("caddy", "adapt", "--config", a.caddyfile, "--adapter", "caddyfile").CombinedOutput()
+	if a.running() {
+		// adapt does not start any module, so a bad password hash only shows here.
+		if err := restore(); err != nil {
+			return errors.Join(reloadErr, err)
+		}
+		if a.Reload() == nil {
+			return fmt.Errorf("caddy could not load this config, so the previous one was put back: %w", reloadErr)
+		}
+		// Caddy takes no reload at all, for example with "admin off".
+		if _, err := swapFile(path, content); err != nil {
+			return err
+		}
+	}
+	if noCaddy == nil {
+		if now := a.validateAsCaddy(); now != "" && now != valid {
+			return errors.Join(fmt.Errorf("caddy could not start with this config, nothing was changed: %s", now), restore())
+		}
+	}
+	a.lastError = reloadErr.Error()
+	return nil
+}
+
+// swapFile writes a config file and returns what puts the old one back.
+func swapFile(path string, content []byte) (restore func() error, err error) {
+	prev, prevErr := os.ReadFile(path)
+	if prevErr != nil && !os.IsNotExist(prevErr) {
+		return nil, prevErr
+	}
+	restore = func() error {
+		var err error
+		if prevErr == nil {
+			err = os.WriteFile(path, prev, 0o644)
+		} else if err = os.Remove(path); os.IsNotExist(err) {
+			err = nil
+		}
+		if err != nil {
+			return fmt.Errorf("the previous %s could not be put back: %w", path, err)
+		}
+		return nil
+	}
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		return nil, errors.Join(err, restore()) // a full disk leaves half a file
+	}
+	return restore, nil
+}
+
+// runCaddy runs a command that must not hang the agent.
+func runCaddy(name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// caddyFault is what a failed caddy command says is wrong, without the log
+// lines before it, which carry the time.
+func caddyFault(out string, err error) string {
 	if err == nil {
-		return nil
+		return ""
 	}
-	if prevErr == nil {
-		_ = os.WriteFile(path, prev, 0o644)
-	} else {
-		_ = os.Remove(path)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	last := lines[len(lines)-1]
+	var entry struct{ Msg string }
+	if json.Unmarshal([]byte(last), &entry) == nil && entry.Msg != "" {
+		return entry.Msg // Caddy 2.10 and later
 	}
-	return fmt.Errorf("caddy rejected this config, nothing was changed: %s", strings.TrimSpace(string(out)))
+	if i := strings.LastIndex(out, "Error: "); i >= 0 {
+		return out[i+len("Error: "):]
+	}
+	return strings.TrimSpace(last + " (" + err.Error() + ")")
+}
+
+// adapt reads the whole config and returns what is wrong with it.
+func (a *caddyAdapter) adapt() string {
+	return caddyFault(runCaddy("caddy", "adapt", "--config", a.caddyfile, "--adapter", "caddyfile"))
+}
+
+// validateAsCaddy also starts the modules, as the user Caddy runs as: root would
+// create the access logs, where Caddy itself could then not write. Without that
+// user it finds nothing wrong.
+func (a *caddyAdapter) validateAsCaddy() string {
+	u, err := user.Lookup("caddy")
+	if err != nil {
+		return ""
+	}
+	if _, err := exec.LookPath("runuser"); err != nil {
+		return ""
+	}
+	return caddyFault(runCaddy("runuser", "-u", "caddy", "--", "env", "HOME="+u.HomeDir, "caddy", "validate", "--config", a.caddyfile, "--adapter", "caddyfile"))
 }
 
 func (a *caddyAdapter) UpdateSite(id string, req shared.ProxySiteRequest) (shared.ProxySite, error) {
@@ -643,11 +733,6 @@ func (a *caddyAdapter) UpdateSite(id string, req shared.ProxySiteRequest) (share
 	m := metaFromRequest(id, req)
 	if err := a.writeSite(m); err != nil {
 		return shared.ProxySite{}, err
-	}
-	if err := a.Reload(); err != nil {
-		a.lastError = err.Error()
-	} else {
-		a.lastError = ""
 	}
 	return a.siteFromMeta(m), nil
 }
@@ -799,26 +884,19 @@ func (a *caddyAdapter) updateManagedRaw(id, raw string, first caddyBlock) (share
 // failure paths put the previous bytes back before returning.
 func (a *caddyAdapter) writeChecked(path string, content []byte) error {
 	prev, prevErr := os.ReadFile(path)
-	restore := func() {
-		if prevErr == nil {
-			_ = os.WriteFile(path, prev, 0o644)
-		} else {
-			_ = os.Remove(path)
-		}
-	}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
+	restore, err := swapFile(path, content)
+	if err != nil {
 		return err
 	}
 	if res := a.Validate(); !res.Valid {
-		restore()
-		return fmt.Errorf("caddy rejected this config, nothing was changed: %s", res.Output)
+		return errors.Join(fmt.Errorf("caddy rejected this config, nothing was changed: %s", res.Output), restore())
 	}
 	if err := a.Reload(); err != nil {
 		// Validation passes on config that still cannot load — a duplicate site
 		// address or a cert that cannot be issued only shows up here.
-		restore()
+		back := restore()
 		_ = a.Reload()
-		return fmt.Errorf("caddy failed to reload, previous config restored: %v", err)
+		return errors.Join(fmt.Errorf("caddy failed to reload, previous config restored: %v", err), back)
 	}
 	if prevErr == nil {
 		_ = os.WriteFile(path+".bak", prev, 0o644)
@@ -838,16 +916,18 @@ func (a *caddyAdapter) DeleteSite(id string) error {
 
 func (a *caddyAdapter) Reload() error {
 	// prefer systemd reload; fallback to caddy reload
-	if out, err := exec.Command("systemctl", "reload", "caddy").CombinedOutput(); err == nil {
+	out, err := runCaddy("systemctl", "reload", "caddy")
+	if err == nil {
 		return nil
-	} else if out2, err2 := exec.Command("caddy", "reload", "--config", a.caddyfile, "--adapter", "caddyfile").CombinedOutput(); err2 == nil {
-		return nil
-	} else {
-		return fmt.Errorf("reload failed: %s / %s", strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
 	}
+	out2, err := runCaddy("caddy", "reload", "--config", a.caddyfile, "--adapter", "caddyfile")
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("reload failed: %s / %s", out, caddyFault(out2, err))
 }
 
 func (a *caddyAdapter) Validate() shared.ProxyValidateResult {
-	out, err := exec.Command("caddy", "validate", "--config", a.caddyfile, "--adapter", "caddyfile").CombinedOutput()
-	return shared.ProxyValidateResult{Valid: err == nil, Output: strings.TrimSpace(string(out))}
+	out, err := runCaddy("caddy", "validate", "--config", a.caddyfile, "--adapter", "caddyfile")
+	return shared.ProxyValidateResult{Valid: err == nil, Output: out}
 }

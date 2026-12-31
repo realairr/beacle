@@ -36,6 +36,107 @@ func TestDefinersAreBlanked(t *testing.T) {
 	}
 }
 
+// What a replacement that goes wrong leaves behind. copy is a backup of a
+// database whose views and triggers belong to a loading user.
+func testMyReplace(t *testing.T, m *dbManager, e *dbEngine, sql func(string) string, copy string, wait func(shared.DBJob, error) shared.DBJob) {
+	const db, rows = "swap_db", "SELECT group_concat(a ORDER BY a) FROM swap_db.old;"
+	fresh := func() {
+		sql("DROP DATABASE IF EXISTS swap_db; CREATE DATABASE swap_db; CREATE TABLE swap_db.old (a int); INSERT INTO swap_db.old VALUES (1), (2);" +
+			"DROP USER IF EXISTS swap@localhost; CREATE USER swap@localhost IDENTIFIED BY 'Swap-pass-1!'; GRANT ALL ON swap_db.* TO swap@localhost;")
+	}
+	locked := func() bool { return strings.Contains(sql("SHOW CREATE USER swap@localhost;"), "ACCOUNT LOCK") }
+	rights := func() string {
+		return sql("SELECT count(*) FROM mysql.db WHERE left(user, 13) = 'beacle_files_' AND db LIKE 'swap%';")
+	}
+	replace := func(path string) shared.DBJob {
+		t.Helper()
+		return wait(m.restore(e, shared.DBRestoreRequest{Path: path, Database: db, Replace: true}))
+	}
+	defer sql("DROP DATABASE IF EXISTS swap_db; DROP USER IF EXISTS swap@localhost;")
+
+	// It names the database, so there is no trial and it fails after the drop.
+	fresh()
+	bad := filepath.Join(t.TempDir(), "bad.sql")
+	if err := os.WriteFile(bad, []byte("CREATE TABLE `swap_db`.`x` (a int);\nCREATE TABLE `swap_db`.`x` (a int);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := replace(bad); !strings.Contains(r.Error, "put back from the safety copy") || sql(rows) != "1,2" || locked() || rights() != "0" {
+		t.Fatalf("rollback: %q, rows %s, locked %v, rights %s", r.Error, sql(rows), locked(), rights())
+	}
+
+	// The rights its views need come with it and go with it.
+	if r := replace(copy); r.Error != "" || rights() == "0" || sql("SELECT count(*) FROM swap_db.v;") == "0" {
+		t.Fatalf("copy: %q, rights %s", r.Error, rights())
+	}
+	if r := wait(m.deleteDatabase(e, db)); r.Error != "" || rights() != "0" {
+		t.Fatalf("delete: %q, rights %s", r.Error, rights())
+	}
+
+	// The agent stops right after the drop.
+	stop := func() (safe, mark string) {
+		t.Helper()
+		fresh()
+		b := wait(m.backup(e, shared.DBBackupRequest{Database: db}))
+		if b.Error != "" {
+			t.Fatal(b.Error)
+		}
+		j := &dbJob{DBJob: shared.DBJob{ID: dbRandom(8), Engine: e.ID, Kind: "restore", Database: db}}
+		if err := m.mark(j, func(k *dbMark) {
+			k.Accounts, k.Safe, k.Create = []string{"'swap'@'localhost'"}, b.Backup.Path, "CREATE DATABASE `swap_db`;"
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sql("ALTER USER swap@localhost ACCOUNT LOCK; DROP DATABASE swap_db; CREATE DATABASE swap_db; CREATE TABLE swap_db.half (a int);")
+		return b.Backup.Path, m.markFile(j.ID)
+	}
+	start := func() shared.DBJob {
+		m.jobs = nil
+		m.recoverInterrupted()
+		j := wait(m.jobList()[0], nil)
+		time.Sleep(time.Second) // unlocking comes after
+		return j
+	}
+	{
+		_, mark := stop()
+		if r := start(); !strings.Contains(r.Error, "old state was put back") || sql(rows) != "1,2" || locked() {
+			t.Fatalf("after a stop: %q, locked %v", r.Error, locked())
+		}
+		if _, err := os.Stat(mark); err == nil {
+			t.Fatal("the note is left")
+		}
+
+		// Someone unlocked the app: their work must not be replaced.
+		_, _ = stop()
+		sql("ALTER USER swap@localhost ACCOUNT UNLOCK;")
+		if r := start(); !strings.Contains(r.Error, "repaired") || sql("SELECT count(*) FROM swap_db.half;") != "0" {
+			t.Fatalf("after a repair: %q", r.Error)
+		}
+
+		// A damaged safety copy leaves the app out, until a restore over it works.
+		good := filepath.Join(t.TempDir(), "good.sql")
+		if err := os.WriteFile(good, []byte("CREATE TABLE old (a int);\nINSERT INTO old VALUES (1), (2);\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		safe, mark := stop()
+		if err := os.WriteFile(safe, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(mark)
+		if err := os.WriteFile(mark, []byte(strings.Replace(string(b), `"safe"`, `"failed":true,"safe"`, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := start(); !strings.Contains(r.Error, "could not be put back") || !locked() {
+			t.Fatalf("no way back: %q, locked %v", r.Error, locked())
+		}
+		if r := replace(good); r.Error != "" || sql(rows) != "1,2" || locked() {
+			t.Fatalf("restored by hand: %q, locked %v", r.Error, locked())
+		}
+		if _, err := os.Stat(mark); err == nil {
+			t.Fatal("the note is left")
+		}
+	}
+}
+
 // Needs root and a MariaDB or MySQL that may be written to: BEACLE_MY=1 for
 // the system service, or BEACLE_MY=<name> for a container.
 func TestLoaderOnMySQL(t *testing.T) {
@@ -186,6 +287,8 @@ CREATE DEFINER=shop@localhost SQL SECURITY DEFINER VIEW v AS SELECT a FROM t;`);
 			t.Fatalf("user gone %v: %s", gone, got)
 		}
 	}
+
+	t.Run("replace", func(t *testing.T) { testMyReplace(t, m, e, sql, j.Backup.Path, wait) })
 
 	before := len(strings.Fields(sql(loaders)))
 	evil := filepath.Join(dir, "evil.sql")

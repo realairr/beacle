@@ -24,8 +24,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"beacle/shared"
@@ -93,7 +93,7 @@ func (m *dbManager) start(engine, kind, database string, work func(ctx context.C
 		if ctx.Err() != nil && err != nil && !strings.Contains(err.Error(), "safety copy") && !strings.Contains(err.Error(), dbStillLocked) {
 			err = errors.New("cancelled")
 		}
-		if err == nil || !strings.Contains(err.Error(), dbStillLocked) {
+		if err == nil || !strings.Contains(err.Error(), dbStillLocked) && !j.note.Failed {
 			_ = os.Remove(m.markFile(j.ID))
 		}
 		m.update(j, func() {
@@ -931,8 +931,15 @@ func (e *dbEngine) load(ctx context.Context, j *dbJob, f *dbFile, db string) err
 		return err
 	}
 	defer h.Close()
-	if e.login != nil {
-		r = &blankReader{r: r, aside: f.aside}
+	aside := f.aside
+	if e.login == nil {
+		aside = slices.DeleteFunc(slices.Clone(aside), func(a sqlAside) bool { return !a.command })
+	}
+	r = &blankReader{r: r, aside: aside}
+	if e.Kind == shared.DBPostgres && e.pgRestricts(db) {
+		// From here on psql runs no command of its own, whatever the check of the
+		// file missed. Only this key, which the file cannot know, would end that.
+		r = io.MultiReader(strings.NewReader("\\restrict "+dbRandom(16)+"\n"), r)
 	}
 	args := e.clientArgs(db)
 	if e.Kind == shared.DBMySQL {
@@ -1032,7 +1039,7 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 const pgTerminate = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = "
 
 func (e *dbEngine) pgDrop(db string) error {
-	_, err := e.sql("", pgTerminate+sqlText(db)+";\nDROP DATABASE IF EXISTS "+pgIdent(db)+";")
+	_, err := e.sqlFor(dbDropTimeout, "", pgTerminate+sqlText(db)+";\nDROP DATABASE IF EXISTS "+pgIdent(db)+";")
 	return err
 }
 
@@ -1096,6 +1103,17 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	}
 	added, err := e.pgAddRoles(f.roles)
 	m.update(j, func() { j.NewRoles = added })
+	in := false
+	defer func() {
+		if in {
+			return
+		}
+		// Nothing was restored, so nothing needs them.
+		for _, r := range added {
+			_, _ = e.sql("", "DROP ROLE "+pgIdent(strings.ReplaceAll(r, `""`, `"`))+";")
+		}
+		m.update(j, func() { j.NewRoles = nil })
+	}()
 	if err != nil {
 		return err
 	}
@@ -1130,6 +1148,7 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		_ = err
 	}
 	if !req.Replace {
+		in = true
 		return nil
 	}
 	m.phase(j, "copy")
@@ -1145,6 +1164,7 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err := e.pgSwap(req.Database, aside, target); err != nil {
 		return errors.Join(fmt.Errorf("nothing was replaced: %w", err), e.pgDrop(target))
 	}
+	in = true
 	if err := e.pgDrop(aside); err != nil {
 		return fmt.Errorf("the backup is restored, but the old data is still there as %s: %w", aside, err)
 	}
@@ -1267,26 +1287,28 @@ func (e *dbEngine) pgSwap(db, aside, target string) error {
 // safety copy goes back in if it fails.
 func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, req shared.DBRestoreRequest) (err error) {
 	create := "CREATE DATABASE " + myIdent(req.Database)
-	drop := "DROP DATABASE IF EXISTS " + myIdent(req.Database) + ";"
-	asRoot := func(ctx context.Context, f *dbFile, db string) error {
-		if err := e.load(ctx, j, f, db); err != nil || db != req.Database {
-			return err
-		}
-		return e.myKeepLoaders(db)
-	}
-	load := asRoot
+	asRoot := func(ctx context.Context, f *dbFile, db string) error { return e.load(ctx, j, f, db) }
+	load, loader := asRoot, ""
 	if m.records()[f.path] == "" {
-		name := dbLoaderPrefix + dbRandom(4)
-		if err := m.mark(j, func(k *dbMark) { k.Loader = name }); err != nil {
+		loader = dbLoaderPrefix + dbRandom(4)
+		if err := m.mark(j, func(k *dbMark) { k.Loader = loader }); err != nil {
 			return err
 		}
 		// Runs last, when it is known what is left in the database.
-		defer func() { _ = e.myDropLoader(name) }()
-		as, err := e.myLoader(name)
+		defer func() { _ = e.myDropLoader(loader) }()
+		as, err := e.myLoader(loader)
 		if err != nil {
 			return err
 		}
 		load = func(ctx context.Context, f *dbFile, db string) error { return e.myLoadAs(ctx, j, as, f, db) }
+	}
+	// The data is in by now, so trouble with rights must not take it out again.
+	loaded := func() error {
+		err := errors.Join(e.myKeepLoaders(req.Database, req.Database), e.mySweepLoaders(req.Database, loader), m.mySettle(j, e))
+		if err != nil {
+			return fmt.Errorf("the backup is restored, but not all rights could be set: %w", err)
+		}
+		return nil
 	}
 	if !req.Replace {
 		m.phase(j, "load")
@@ -1294,30 +1316,40 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 			return err
 		}
 		if err := load(ctx, f, req.Database); err != nil {
-			_, dropErr := e.sql("", drop)
+			dropErr := e.myDrop(req.Database)
+			_ = e.mySweepLoaders(req.Database, loader)
 			return errors.Join(err, dropErr)
 		}
-		return nil
+		return loaded()
 	}
 	rows, err := e.sql("", "SELECT default_character_set_name, default_collation_name FROM information_schema.schemata WHERE schema_name = "+sqlText(req.Database)+";")
 	if err != nil || len(rows) != 1 || len(rows[0]) != 2 {
 		return errors.Join(err, errIf(err == nil, "the database is gone"))
 	}
 	create += " CHARACTER SET " + rows[0][0] + " COLLATE " + rows[0][1] + ";"
+	// trial loads a file into a database of its own.
+	trial := func(f *dbFile, load func(context.Context, *dbFile, string) error) error {
+		name := "beacle_restore_" + dbRandom(4)
+		if err := m.mark(j, func(k *dbMark) { k.Trial = name }); err != nil {
+			return err
+		}
+		if _, err := e.sql("", "CREATE DATABASE "+myIdent(name)+";"); err != nil {
+			return err
+		}
+		err := load(ctx, f, name)
+		if err == nil {
+			// While failing is still harmless.
+			err = e.myKeepLoaders(name, req.Database)
+		}
+		err = errors.Join(err, e.myDrop(name))
+		_ = e.mySweepLoaders(name, loader)
+		return err
+	}
 	// A trial load proves the file works before the real data is dropped. A file
 	// that names this database would write to it already then.
 	if len(f.dbs) == 0 {
 		m.phase(j, "load")
-		trial := "beacle_restore_" + dbRandom(4)
-		if err := m.mark(j, func(k *dbMark) { k.Trial = trial }); err != nil {
-			return err
-		}
-		if _, err := e.sql("", "CREATE DATABASE "+myIdent(trial)+";"); err != nil {
-			return err
-		}
-		err = load(ctx, f, trial)
-		_, dropErr := e.sql("", "DROP DATABASE IF EXISTS "+myIdent(trial)+";")
-		if err = errors.Join(err, dropErr); err != nil {
+		if err := trial(f, load); err != nil {
 			return fmt.Errorf("nothing was replaced: %w", err)
 		}
 	}
@@ -1326,26 +1358,118 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err != nil {
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
-	defer func() { err = errors.Join(err, thaw()) }()
+	half := false // neither the new nor the old data is in
+	defer func() {
+		if !half {
+			err = errors.Join(err, thaw())
+		}
+	}()
 	safe, err := m.dumpToFile(ctx, j, e, req.Database, req.Database, shared.DBBackupBeforeRestore, "")
 	if err != nil {
 		return fmt.Errorf("could not save the current state first, so nothing was replaced: %w", err)
 	}
+	// It is about to be the only copy, so it has to load too.
+	if free, _ := diskFree(e.DataMount); free < uint64(safe.RawSize)*3/2+dbKeepFree {
+		return fmt.Errorf("nothing was replaced: not enough free disk space to try the safety copy, which has %d MB unpacked", safe.RawSize>>20)
+	}
+	if err := trial(&dbFile{path: safe.Path}, asRoot); err != nil {
+		return fmt.Errorf("the safety copy of the current state does not load, so nothing was replaced: %w", err)
+	}
 	if err := e.myUntouched(req.Database, since); err != nil {
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
-	m.phase(j, "swap")
-	fill := func(ctx context.Context, f *dbFile, load func(context.Context, *dbFile, string) error) error {
-		if _, err := e.sql("", drop+create); err != nil {
-			return err
-		}
-		return load(ctx, f, req.Database)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if err := fill(ctx, f, load); err != nil {
-		if back := fill(context.Background(), &dbFile{path: safe.Path}, asRoot); back != nil {
-			return fmt.Errorf("the restore failed (%w) and putting the old state back failed too (%w); it is in the safety copy %s", err, back, safe.Path)
+	if err := m.mark(j, func(k *dbMark) { k.Safe, k.Create = safe.Path, create }); err != nil {
+		return fmt.Errorf("nothing was replaced: %w", err)
+	}
+	m.phase(j, "swap")
+	err = e.myRefill(req.Database, create)
+	if err == nil {
+		err = load(ctx, f, req.Database)
+	}
+	if err != nil {
+		if back := m.mySwapBack(context.Background(), j, e, safe.Path, create); back != nil {
+			half = true
+			_ = m.mark(j, func(k *dbMark) { k.Failed = true })
+			return fmt.Errorf("the restore failed (%w) and putting the old state back failed too (%w). %s", err, back, j.note.byHand())
 		}
+		_ = m.mark(j, func(k *dbMark) { k.Safe = "" })
 		return fmt.Errorf("the restore failed, so the old state was put back from the safety copy: %w", err)
+	}
+	if err := m.mark(j, func(k *dbMark) { k.Safe = "" }); err != nil {
+		// With the old note an agent that stops now would undo the restore.
+		_ = os.Remove(m.markFile(j.ID))
+	}
+	return loaded()
+}
+
+func (e *dbEngine) myDrop(db string) error {
+	_, err := e.sqlFor(dbDropTimeout, "", "DROP DATABASE IF EXISTS "+myIdent(db)+";")
+	return err
+}
+
+// myRefill empties a database.
+func (e *dbEngine) myRefill(db, create string) error {
+	_, err := e.sqlFor(dbDropTimeout, "", "DROP DATABASE IF EXISTS "+myIdent(db)+";\n"+create)
+	return err
+}
+
+// mySwapBack puts a safety copy back in place of a half loaded database.
+func (m *dbManager) mySwapBack(ctx context.Context, j *dbJob, e *dbEngine, safe, create string) error {
+	if err := unchangedBackup(safe); err != nil {
+		return err
+	}
+	// The server goes on with the last statement of a client that is gone, and
+	// that must not land in the new database.
+	if err := e.myKick(ctx, "db = "+sqlText(j.Database), 10*time.Minute); err != nil {
+		return err
+	}
+	if err := e.myRefill(j.Database, create); err != nil {
+		return err
+	}
+	if err := e.load(ctx, j, &dbFile{path: safe}, j.Database); err != nil {
+		return err
+	}
+	// The users the old data needs were there all along.
+	_ = e.mySweepLoaders(j.Database, "")
+	return nil
+}
+
+func unchangedBackup(p string) error {
+	b, ok := readMeta(p)
+	if !ok {
+		return fmt.Errorf("the safety copy %s is gone", p)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return err
+	}
+	return errIf(hex.EncodeToString(sum.Sum(nil)) != b.SHA256, "the safety copy "+p+" is damaged")
+}
+
+// mySettle ends what earlier replacements of this database left half done, now
+// that it is whole or gone: their accounts may sign in again.
+func (m *dbManager) mySettle(j *dbJob, e *dbEngine) error {
+	found, _ := filepath.Glob(m.markFile("*"))
+	for _, file := range found {
+		var k dbMark
+		b, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(b, &k) != nil || k.Job.ID == j.ID || k.Safe == "" || k.Job.Engine != e.ID || k.Job.Database != j.Database {
+			continue
+		}
+		if len(k.Accounts) > 0 {
+			if _, err := e.sql("", myLock(k.Accounts, "UNLOCK")); err != nil {
+				return err
+			}
+		}
+		_ = os.Remove(file)
 	}
 	return nil
 }
@@ -1479,7 +1603,7 @@ func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db stri
 	})
 	if len(accounts) > 0 {
 		if _, err = e.sql("", myLock(accounts, "LOCK")); err == nil {
-			err = e.myKick(ctx, users)
+			err = e.myKick(ctx, "user IN ("+strings.Join(users, ", ")+")", time.Minute)
 		}
 	}
 	if err == nil {
@@ -1496,10 +1620,10 @@ func (m *dbManager) myFreeze(ctx context.Context, j *dbJob, e *dbEngine, db stri
 	return thaw, now[0][0], nil
 }
 
-// myKick ends the connections these users have now. A lock only stops new ones.
-func (e *dbEngine) myKick(ctx context.Context, users []string) error {
-	only := "user IN (" + strings.Join(users, ", ") + ")"
-	for end := time.Now().Add(time.Minute); ; {
+// myKick ends the connections there are now that match only. A lock on an
+// account only stops new ones.
+func (e *dbEngine) myKick(ctx context.Context, only string, limit time.Duration) error {
+	for end := time.Now().Add(limit); ; {
 		rows, err := e.sql("", "SELECT id FROM information_schema.processlist WHERE id <> connection_id() AND "+only+";")
 		if err != nil || len(rows) == 0 {
 			return err
@@ -1551,8 +1675,14 @@ func (m *dbManager) deleteDatabase(e *dbEngine, db string) (shared.DBJob, error)
 		if err := e.myUntouched(db, since); err != nil {
 			return fmt.Errorf("nothing was deleted: %w", err)
 		}
-		_, err = e.sql("", "DROP DATABASE "+myIdent(db)+";")
-		return err
+		if err := e.myDrop(db); err != nil {
+			return err
+		}
+		// A new database of this name must not be open to users of the old one.
+		if err := errors.Join(e.mySweepLoaders(db, ""), m.mySettle(j, e)); err != nil {
+			return fmt.Errorf("the database is deleted, but not all rights on it: %w", err)
+		}
+		return nil
 	})
 }
 
@@ -1570,6 +1700,21 @@ type dbMark struct {
 	Trial string `json:"trial,omitempty"`
 	// Loader is the user made to load a file without administrator rights.
 	Loader string `json:"loader,omitempty"`
+	// Safe is the safety copy of a MySQL database that is being replaced, from
+	// just before it is dropped until the new data is in. Create makes it anew.
+	Safe   string `json:"safe,omitempty"`
+	Create string `json:"create,omitempty"`
+	// Failed says putting Safe back did not work. Someone may have repaired the
+	// database by hand since, so it is not tried again.
+	Failed bool `json:"failed,omitempty"`
+}
+
+func (k dbMark) byHand() string {
+	s := "The data is in the safety copy " + k.Safe + ": restore it over " + k.Job.Database
+	if len(k.Accounts) > 0 {
+		s += ". Until then these accounts are " + dbStillLocked + ", so no app saves to the incomplete database: " + strings.Join(k.Accounts, ", ")
+	}
+	return s
 }
 
 func (m *dbManager) markFile(id string) string {
@@ -1621,14 +1766,65 @@ func (m *dbManager) recoverInterrupted() {
 		}
 		k.Job.Running, k.Job.Ended = false, time.Now().UTC()
 		k.Job.Error = "the agent stopped in the middle; if data is missing, restore the newest safety copy of " + k.Job.Database
-		m.jobs = append(m.jobs, &dbJob{DBJob: k.Job, cancel: func() {}})
-		go m.undo(file, k)
+		ctx, cancel := context.WithCancel(context.Background())
+		j := &dbJob{DBJob: k.Job, cancel: cancel, note: k}
+		if k.Failed {
+			j.Error = "This database could not be put back. " + k.byHand()
+			m.jobs = append(m.jobs, j)
+			continue
+		}
+		if k.Safe != "" {
+			// Running, so nothing else is started on this server meanwhile.
+			j.Running, j.Ended, j.Error, j.Phase = true, time.Time{}, "", "swap"
+		}
+		m.jobs = append(m.jobs, j)
+		go m.undo(ctx, j, file, k)
 	}
 }
 
-func (m *dbManager) undo(file string, k dbMark) {
+// myPutBack finishes what an agent that stopped while it replaced a database
+// left: the old state goes back in before anyone may sign in again.
+func (m *dbManager) myPutBack(ctx context.Context, j *dbJob, e *dbEngine, k dbMark) error {
+	open, err := e.myAccounts(k.Job.Database)
+	if err != nil {
+		return err
+	}
+	for _, a := range open {
+		if len(a) == 2 && slices.Contains(k.Accounts, a[0]+"@"+a[1]) {
+			return fmt.Errorf("%w: the account %s@%s was unlocked in the meantime, so someone may have repaired the database", errNotAgain, a[0], a[1])
+		}
+	}
+	return m.mySwapBack(ctx, j, e, k.Safe, k.Create)
+}
+
+var errNotAgain = errors.New("left as it is")
+
+func (m *dbManager) undo(ctx context.Context, j *dbJob, file string, k dbMark) {
+	end := func(msg string) {
+		m.update(j, func() {
+			if j.Running {
+				j.Running, j.Ended, j.Error = false, time.Now().UTC(), msg
+			}
+		})
+	}
+	tries := 0
 	for range 60 {
 		e, err := m.engine(k.Job.Engine)
+		if err == nil && k.Safe != "" {
+			if err = e.summary(); err == nil {
+				tries++
+				err = m.myPutBack(ctx, j, e, k)
+			}
+			if err == nil {
+				_ = m.mark(j, func(n *dbMark) { n.Safe = "" })
+				k.Safe = ""
+				end("the agent stopped while it replaced this database, so the old state was put back from the safety copy")
+			} else if tries == 3 || ctx.Err() != nil || errors.Is(err, errNotAgain) {
+				_ = m.mark(j, func(n *dbMark) { n.Failed = true })
+				end("the agent stopped while it replaced this database, and the old state could not be put back (" + err.Error() + "). " + k.byHand())
+				return
+			}
+		}
 		if err == nil && k.Aside != "" {
 			err = e.pgBack(k.Job.Database, k.Aside)
 		}
@@ -1636,7 +1832,7 @@ func (m *dbManager) undo(file string, k dbMark) {
 			if e.Kind == shared.DBPostgres {
 				err = e.pgDrop(k.Trial)
 			} else {
-				_, err = e.sql("", "DROP DATABASE IF EXISTS "+myIdent(k.Trial)+";")
+				err = e.myDrop(k.Trial)
 			}
 		}
 		if err == nil && strings.HasPrefix(k.Loader, dbLoaderPrefix) {
@@ -1655,4 +1851,5 @@ func (m *dbManager) undo(file string, k dbMark) {
 		}
 		time.Sleep(10 * time.Second)
 	}
+	end("the agent stopped while it replaced this database, and the database server does not answer. Restart the Beacle agent when it runs again")
 }

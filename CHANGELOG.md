@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- `psql` runs a restored file with its own commands switched off (`\restrict`), where it is new enough to know that, so nothing the check of the file misses can start a program. The check itself refuses more spellings that some versions of `psql` read differently.
+- A locked `beacle_files_…` user of MariaDB or MySQL loses its rights on a database that is deleted or replaced, and is removed when nothing needs it. Until now a new database with the same name was open to it.
+
+### Fixed
+
+- Replacing a MariaDB or MySQL database is safer. The safety copy is loaded on trial before anything is dropped, a large database no longer runs into a 20-second limit, and if the agent stops halfway it puts the old state back before apps can sign in again. If that fails too, the apps stay locked out and the job says which safety copy to restore; restoring it unlocks them.
+- A MariaDB or MySQL restore whose data is in, but where setting the rights fails, says so instead of putting the old data back.
+- A failed PostgreSQL restore no longer leaves the roles it made for the file.
+- A site from the proxy form that Caddy cannot load, for example with a bad password hash, is refused and the previous config put back. Until now it stayed on disk and the next Caddy restart took every site down.
+- The proxy form no longer refuses a good site because of a variable only the Caddy service has, and two changes at once no longer get in each other's way.
+
 ## 2.3.6 — 2026-12-31
 
 ### Security

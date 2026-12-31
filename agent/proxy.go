@@ -28,6 +28,7 @@ type ProxyAdapter interface {
 // detection result briefly so periodic reports stay cheap.
 type ProxyManager struct {
 	mu         sync.Mutex
+	write      sync.Mutex // one change of the config at a time: a failed one puts the old files back
 	adapters   []ProxyAdapter
 	active     ProxyAdapter
 	detectedAt time.Time
@@ -79,6 +80,8 @@ func (m *ProxyManager) State() shared.ProxyState {
 var errNoProvider = fmt.Errorf("no reverse proxy provider detected")
 
 func (m *ProxyManager) AddSite(req shared.ProxySiteRequest) (shared.ProxySite, error) {
+	m.write.Lock()
+	defer m.write.Unlock()
 	a := m.Active()
 	if a == nil {
 		return shared.ProxySite{}, errNoProvider
@@ -87,6 +90,8 @@ func (m *ProxyManager) AddSite(req shared.ProxySiteRequest) (shared.ProxySite, e
 }
 
 func (m *ProxyManager) UpdateSite(id string, req shared.ProxySiteRequest) (shared.ProxySite, error) {
+	m.write.Lock()
+	defer m.write.Unlock()
 	a := m.Active()
 	if a == nil {
 		return shared.ProxySite{}, errNoProvider
@@ -95,6 +100,8 @@ func (m *ProxyManager) UpdateSite(id string, req shared.ProxySiteRequest) (share
 }
 
 func (m *ProxyManager) UpdateSiteRaw(id, raw string) (shared.ProxySite, error) {
+	m.write.Lock()
+	defer m.write.Unlock()
 	a := m.Active()
 	if a == nil {
 		return shared.ProxySite{}, errNoProvider
@@ -103,6 +110,8 @@ func (m *ProxyManager) UpdateSiteRaw(id, raw string) (shared.ProxySite, error) {
 }
 
 func (m *ProxyManager) DeleteSite(id string) error {
+	m.write.Lock()
+	defer m.write.Unlock()
 	a := m.Active()
 	if a == nil {
 		return errNoProvider
@@ -111,6 +120,8 @@ func (m *ProxyManager) DeleteSite(id string) error {
 }
 
 func (m *ProxyManager) Reload() error {
+	m.write.Lock()
+	defer m.write.Unlock()
 	a := m.Active()
 	if a == nil {
 		return errNoProvider
