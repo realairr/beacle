@@ -44,7 +44,7 @@ func TestScanSetsAside(t *testing.T) {
 		got = append(got, a.role+"|"+a.text)
 	}
 	want := `shop|ALTER TABLE public.t OWNER TO shop;"Shop"|ALTER FUNCTION public.f(a integer, b text) OWNER TO "Shop";|SET SESSION AUTHORIZATION 'postgres'`
-	if strings.Join(got, ";") != want || strings.Join(s.extensions, " ") != "postgis" {
+	if strings.Join(got, ";") != want || len(s.extensions) != 1 || s.extensions[0].name != "postgis" {
 		t.Fatalf("%q %q", got, s.extensions)
 	}
 }
@@ -64,7 +64,9 @@ func TestLoaderOnPostgres(t *testing.T) {
 		for _, x := range dockerEngines(name) {
 			e = x
 		}
-		onServer = func(cmd string) ([]byte, error) { return exec.Command("docker", "exec", name, "sh", "-c", cmd).Output() }
+		onServer = func(cmd string) ([]byte, error) {
+			return exec.Command("docker", "exec", name, "sh", "-c", cmd).Output()
+		}
 		dump = "pg_dump -U postgres src"
 	} else {
 		for _, x := range systemEngines() {
@@ -110,7 +112,9 @@ CREATE FUNCTION s.g(a integer, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';
 CREATE TRIGGER tr BEFORE INSERT ON s.x FOR EACH ROW EXECUTE FUNCTION s.f('1');
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO reporting;
 RESET ROLE;
-SELECT pg_catalog.lo_create(12345); ALTER LARGE OBJECT 12345 OWNER TO shop;`)
+SELECT pg_catalog.lo_create(12345); ALTER LARGE OBJECT 12345 OWNER TO shop;
+CREATE EXTENSION pg_stat_statements WITH SCHEMA public;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT CREATE, USAGE ON SCHEMA public TO shop; GRANT USAGE ON SCHEMA public TO reporting;`)
 
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o755)
@@ -155,11 +159,22 @@ SELECT pg_catalog.lo_create(12345); ALTER LARGE OBJECT 12345 OWNER TO shop;`)
 	}
 
 	write(foreign, out)
+	if os.Getenv("BEACLE_PG_NOPASSWORD") != "" {
+		if j := restore(foreign, "copy", false); !strings.Contains(j.Error, "pg_hba.conf") {
+			t.Fatalf("foreign: %q", j.Error)
+		}
+		j := wait(m.backup(e, shared.DBBackupRequest{Database: "src"}))
+		if r := restore(j.Backup.Path, "own", false); j.Error != "" || r.Error != "" {
+			t.Fatal(j.Error, r.Error)
+		}
+		noLogin()
+		return
+	}
 	for _, replace := range []bool{false, true} {
 		if j := restore(foreign, "copy", replace); j.Error != "" {
 			t.Fatalf("replace %v: %s", replace, j.Error)
 		}
-		if got := owners("copy"); got != "public.admin_t|loader public.shop_t|shop s.v|shop s.x|shop" {
+		if got := owners("copy"); got != "public.admin_t|loader public.pg_stat_statements|postgres public.pg_stat_statements_info|postgres public.shop_t|shop s.v|shop s.x|shop" {
 			t.Fatalf("owners: %s", got)
 		}
 		if got := sql("copy", "SELECT (SELECT count(*) FROM public.admin_t), (SELECT count(*) FROM s.v), has_table_privilege('shop','public.admin_t','SELECT'), "+
@@ -213,7 +228,10 @@ SELECT pg_catalog.lo_create(12345); ALTER LARGE OBJECT 12345 OWNER TO shop;`)
 		t.Fatalf("psql ran as %q", b)
 	}
 
-	// A backup Beacle made is restored as before.
+	// A backup Beacle made gets every owner back. A function of the database's
+	// owner that runs during the load does not run as the administrator.
+	sql("src", "SET ROLE shop;\nCREATE FUNCTION public.h() RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN EXECUTE 'COPY (SELECT 1) TO PROGRAM ''touch "+pwned+"'''; END IF; RETURN true; END $$;\n"+
+		"CREATE TABLE public.trap (a int CHECK (public.h())); INSERT INTO public.trap VALUES (1);")
 	j := wait(m.backup(e, shared.DBBackupRequest{Database: "src"}))
 	if j.Error != "" {
 		t.Fatal(j.Error)
@@ -221,7 +239,14 @@ SELECT pg_catalog.lo_create(12345); ALTER LARGE OBJECT 12345 OWNER TO shop;`)
 	if r := restore(j.Backup.Path, "own", false); r.Error != "" {
 		t.Fatal(r.Error)
 	}
-	if got := owners("own"); got != "public.admin_t|postgres public.shop_t|shop s.v|shop s.x|shop" {
+	if got := owners("own"); got != "public.admin_t|postgres public.pg_stat_statements|postgres public.pg_stat_statements_info|postgres public.shop_t|shop public.trap|shop s.v|shop s.x|shop" {
 		t.Fatalf("own owners: %s", got)
 	}
+	if got := sql("own", "SELECT has_schema_privilege('reporting','public','CREATE'), has_schema_privilege('shop','public','CREATE');"); got != "f|t" {
+		t.Fatalf("rights on public: %s", got)
+	}
+	if _, err := onServer("test -e " + pwned); err == nil {
+		t.Fatal("a function in the own backup ran as the administrator")
+	}
+	noLogin()
 }

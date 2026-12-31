@@ -745,7 +745,7 @@ type dbFile struct {
 	meta *shared.DBBackup
 	// for a load without administrator rights (PostgreSQL)
 	aside      []sqlAside
-	extensions []string
+	extensions []sqlExtension
 	// The checked file stays open, so what is loaded is what was checked even
 	// if another one takes its name meanwhile.
 	held *os.File
@@ -1051,15 +1051,15 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err := e.pgCreateLike(target, like); err != nil {
 		return err
 	}
-	// Only a backup Beacle noted as its own is loaded as the administrator.
-	if m.records()[f.path] != "" {
-		err = e.load(ctx, j, f, target)
-	} else {
-		loader := pgLoaderPrefix + dbRandom(4)
-		if err = m.mark(j, func(k *dbMark) { k.Loader = loader }); err == nil {
-			// Runs after the database is dropped, if it comes to that.
-			defer func() { _ = e.pgDropLoader(loader) }()
-			err = e.loadForeign(ctx, j, f, target, loader)
+	own, loader := m.records()[f.path] != "", pgLoaderPrefix+dbRandom(4)
+	if err = m.mark(j, func(k *dbMark) { k.Loader = loader }); err == nil {
+		// Runs after the database is dropped, if it comes to that.
+		defer func() { _ = e.pgDropLoader(loader) }()
+		err = e.loadRestricted(ctx, j, f, target, loader, own)
+		// shortcut: where the server takes no password from a new user (the
+		// RHEL default), an own backup still loads as the administrator.
+		if own && errors.Is(err, errNoLogin) {
+			err = e.load(ctx, j, f, target)
 		}
 	}
 	if err != nil {

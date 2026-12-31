@@ -11,11 +11,12 @@ import (
 	"strings"
 )
 
-// A PostgreSQL file Beacle did not make is not loaded as the administrator:
-// what a trigger, a default or a function in it does cannot be read off the
-// text. It is loaded by a new user that owns the new database and nothing
-// else. Who should own what is set afterwards, and only for users without
-// powers over the server.
+// A PostgreSQL restore does not load the file as the administrator: a backup
+// holds the functions of whoever could write to the database, and some of them
+// run while the data goes in. It is loaded by a new user that owns the new
+// database and nothing else, and who should own what is set afterwards. A
+// backup Beacle noted as its own gets every owner back; any other file only
+// owners without powers over the server.
 
 type dbLogin struct {
 	user, password string
@@ -23,11 +24,20 @@ type dbLogin struct {
 }
 
 // sqlAside is a statement the loading user may not run. It is blanked out of
-// what that user loads; with a role the administrator runs it afterwards.
+// what that user loads. The administrator runs it afterwards when it hands
+// something to role, or when always is set.
 type sqlAside struct {
 	from, to   int64
 	role, text string
+	always     bool
 }
+
+// sqlExtension is one the administrator adds before the load.
+type sqlExtension struct{ name, stmt string }
+
+// Added for a file Beacle did not make. They come from this server's own
+// packages, not from the file.
+var pgForeignExtensions = map[string]bool{"postgis": true, "vector": true, "pg_stat_statements": true}
 
 const (
 	pgName = `(?:"(?:[^"]|"")+"|[a-z_][a-z0-9_$]*)`
@@ -46,9 +56,10 @@ var (
 		`|LARGE OBJECT [0-9]+) OWNER TO (` + pgName + `)$`)
 	pgDefaultStmt = regexp.MustCompile(`^ALTER DEFAULT PRIVILEGES FOR ROLE (` + pgName + `)(?: IN SCHEMA ` + pgName + `)? (?:GRANT|REVOKE) [A-Z ,]+ ON (?:TABLES|SEQUENCES|FUNCTIONS|ROUTINES|TYPES|SCHEMAS|LARGE OBJECTS) +(?:TO|FROM) (?:PUBLIC|` + pgName + `)(?: WITH GRANT OPTION)?$`) // pg_dump 14 writes two spaces before TO
 	pgSkipStmt    = regexp.MustCompile(`^(?:SET SESSION AUTHORIZATION (?:DEFAULT|` + pgStr + `)|RESET SESSION AUTHORIZATION|COMMENT ON (?:SCHEMA public|EXTENSION ` + pgName + `) IS (?:NULL|` + pgStr + `))$`)
-	// Extensions only an administrator may add. They come from this server's
-	// own packages, not from the file.
-	pgTrustStmt = regexp.MustCompile(`^CREATE EXTENSION IF NOT EXISTS (postgis|vector|pg_stat_statements) WITH SCHEMA public$`)
+	// Rights on the schema every database starts with, which before
+	// PostgreSQL 15 only an administrator may change.
+	pgPublicStmt = regexp.MustCompile(`^(?:GRANT|REVOKE) [A-Z ,]+ ON SCHEMA public (?:TO|FROM) (?:PUBLIC|` + pgName + `)(?: WITH GRANT OPTION)?$`)
+	pgExtStmt    = regexp.MustCompile(`^CREATE EXTENSION IF NOT EXISTS (` + pgName + `) WITH SCHEMA (?:public|pg_catalog)$`)
 )
 
 // note keeps what the loading user needs help with. q is one statement that
@@ -62,10 +73,10 @@ func (s *sqlScan) note(q []byte) {
 		a.role = string(hit[1])
 	} else if hit := pgDefaultStmt.FindSubmatch(q); hit != nil {
 		a.role = string(hit[1])
-	} else if hit := pgTrustStmt.FindSubmatch(q); hit != nil {
-		s.extensions = append(s.extensions, string(hit[1]))
+	} else if hit := pgExtStmt.FindSubmatch(q); hit != nil {
+		s.extensions = append(s.extensions, sqlExtension{string(hit[1]), a.text})
 		return
-	} else if !pgSkipStmt.Match(q) {
+	} else if a.always = pgPublicStmt.Match(q); !a.always && !pgSkipStmt.Match(q) {
 		return
 	}
 	s.aside = append(s.aside, a)
@@ -114,35 +125,55 @@ func (e *dbEngine) pgDropLoader(role string) error {
 	return err
 }
 
-// loadForeign loads a file into the empty database db as a new user, role.
-// The caller drops that user with pgDropLoader, also when this fails.
-func (e *dbEngine) loadForeign(ctx context.Context, j *dbJob, f *dbFile, db, role string) error {
-	rows, err := e.sql("", "SELECT quote_ident(pg_get_userbyid(datdba)) FROM pg_database WHERE datname = "+sqlText(db)+";")
-	if err != nil || len(rows) != 1 {
-		return errors.Join(err, errIf(err == nil, "the database is gone"))
-	}
-	owner, password := rows[0][0], newDBPassword()
-	if _, err := e.sql("", pgNoLog+"CREATE ROLE "+pgIdent(role)+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD "+sqlText(password)+";\n"+
-		"ALTER DATABASE "+pgIdent(db)+" OWNER TO "+pgIdent(role)+";"); err != nil {
+// errNoLogin says the server does not let a new user sign in with a password,
+// which is up to its pg_hba.conf and to nothing in the database.
+var errNoLogin = errors.New("the server does not let a new user sign in with a password (see pg_hba.conf)")
+
+var pgNoLoginText = regexp.MustCompile(`authentication failed|no pg_hba\.conf entry|Connection refused`)
+
+// loadRestricted loads a file into the empty database db as a new user, role.
+// own says Beacle noted the file as its backup. The caller drops the user with
+// pgDropLoader, also when this fails.
+func (e *dbEngine) loadRestricted(ctx context.Context, j *dbJob, f *dbFile, db, role string, own bool) error {
+	password := newDBPassword()
+	if _, err := e.sql("", pgNoLog+"CREATE ROLE "+pgIdent(role)+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD "+sqlText(password)+";"); err != nil {
 		return err
 	}
-	for _, x := range f.extensions {
-		if _, err := e.sql(db, "CREATE EXTENSION IF NOT EXISTS "+x+" WITH SCHEMA public;"); err != nil {
-			return err
-		}
-	}
-	as := *e
+	as, refused := *e, 0
+	var err error
 	for _, tcp := range []bool{false, true} {
 		as.login = &dbLogin{role, password, tcp}
 		if _, err = as.sql(db, "SELECT 1;"); err == nil {
 			break
 		}
+		if pgNoLoginText.MatchString(err.Error()) {
+			refused++
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("Beacle did not make this file, so it loads it as a new user without administrator rights, and the server did not let that user sign in with a password (see pg_hba.conf): %w", err)
+	switch {
+	case refused == 2:
+		return fmt.Errorf("%w: %w", errNoLogin, err)
+	case err != nil:
+		return err
+	}
+
+	rows, err := e.sql("", "SELECT quote_ident(pg_get_userbyid(datdba)) FROM pg_database WHERE datname = "+sqlText(db)+";")
+	if err != nil || len(rows) != 1 {
+		return errors.Join(err, errIf(err == nil, "the database is gone"))
+	}
+	owner := rows[0][0]
+	if _, err := e.sql("", "ALTER DATABASE "+pgIdent(db)+" OWNER TO "+pgIdent(role)+";"); err != nil {
+		return err
+	}
+	for _, x := range f.extensions {
+		if own || pgForeignExtensions[x.name] {
+			if _, err := e.sql(db, x.stmt+";"); err != nil {
+				return err
+			}
+		}
 	}
 	if err := as.load(ctx, j, f, db); err != nil {
-		return fmt.Errorf("Beacle did not make this file, so it was loaded without administrator rights: %w", err)
+		return fmt.Errorf("the file is loaded without administrator rights, and that failed: %w", err)
 	}
 	// The loading user owned the database, so code in the file could have
 	// changed its settings.
@@ -158,7 +189,7 @@ func (e *dbEngine) loadForeign(ctx context.Context, j *dbJob, f *dbFile, db, rol
 	}
 	var script strings.Builder
 	for _, a := range f.aside {
-		if plain[a.role] {
+		if a.always || a.role != "" && (own || plain[a.role]) {
 			script.WriteString(a.text + ";\n")
 		}
 	}

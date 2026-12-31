@@ -49,7 +49,7 @@ type sqlScan struct {
 
 	// What a load without administrator rights needs (PostgreSQL).
 	aside      []sqlAside
-	extensions []string
+	extensions []sqlExtension
 
 	complete bool // the closing line of a dump was there
 	roles    map[string]bool
