@@ -72,7 +72,6 @@ var (
 	pgCopyIn   = regexp.MustCompile(`(?i)^COPY\s+[^()\s]+\s*(?:\([^()]*\)\s*)?FROM\s+STDIN\b`)
 	pgQuoted   = regexp.MustCompile(`"[^"]*"|'[^']*'`)
 	pgRestrict = regexp.MustCompile(`^\\(?:un)?restrict [A-Za-z0-9]+\s*$`)
-	pgDollar   = regexp.MustCompile(`^\$(?:[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$`)
 	pgServer   = regexp.MustCompile(`(?is)^(?:ALTER\s+SYSTEM\b|COPY\b.*\b(?:FROM|TO)\s+PROGRAM\b)`)
 	// Settings that change where a text ends, so psql would read the file
 	// differently than this does. pg_dump writes only the harmless ones.
@@ -196,17 +195,18 @@ func (s *sqlScan) run(ctx context.Context) error {
 			continue
 		}
 		escaped := s.escaped && s.newline
+		was, newline := s.escaped, s.newline
 		s.escaped, s.newline = false, false
 		switch {
 		case c == '-' && s.next("-"):
+			// For psql a "--" comment is space: E'' goes on past it.
 			err = s.dashes()
-			s.escaped, s.newline = escaped, true
+			s.escaped, s.newline = was, newline
 		case s.my && c == '#':
 			_, err = s.line()
 			s.keep(' ')
 		case c == '/' && s.next("*"):
-			err = s.comment()
-			s.escaped = escaped
+			err = s.comment() // no text goes on past one of these
 		case s.my && c == '*' && s.next("/"): // the end of /*!40101 … */
 			_, _ = s.br.Discard(1)
 		case s.my && len(s.stmt) == 0 && (c == 'd' || c == 'D') && s.next("elimiter "):
@@ -228,9 +228,9 @@ func (s *sqlScan) run(ctx context.Context) error {
 			}
 			err = s.quoted(c, esc)
 		case !s.my && c == '$' && !inWord(s.last[1]):
-			b, _ := s.br.Peek(70)
-			if tag := pgDollar.Find(append([]byte{'$'}, b...)); tag != nil {
-				err = s.dollar(bytes.Clone(tag))
+			var tag []byte
+			if tag, err = s.pgTag(); tag != nil {
+				err = s.dollar(tag)
 			} else {
 				s.keep(c)
 			}
@@ -256,6 +256,24 @@ func (s *sqlScan) run(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// pgTag looks for the rest of a $tag$ after its first "$", as psql reads one:
+// of any length, and every byte over 0x7f is a letter.
+func (s *sqlScan) pgTag() ([]byte, error) {
+	for n := 1; n <= 64<<10; n++ {
+		b, _ := s.br.Peek(n)
+		if len(b) < n {
+			return nil, nil
+		}
+		switch c := b[n-1]; {
+		case c == '$':
+			return append([]byte{'$'}, b...), nil
+		case !inWord(c) || n == 1 && c >= '0' && c <= '9':
+			return nil, nil
+		}
+	}
+	return nil, errors.New("this file holds a name after \"$\" too long to check")
 }
 
 func (s *sqlScan) dashes() error {
@@ -477,7 +495,7 @@ func (s *sqlScan) end() error {
 				}
 			}
 		}
-	case pgReading.Match(q) && !pgHarmless.Match(q):
+	case pgReading.Match(q) && !pgHarmless.Match(q) && !(s.atomic && onlyReads(q)):
 		return errors.New("this file changes how text is read (" + shortSQL(q) + "), so it cannot be checked; make it again with pg_dump, in UTF-8")
 	case s.atomic:
 		s.atomic = !bytes.EqualFold(q, []byte("END"))
@@ -513,6 +531,12 @@ func (s *sqlScan) end() error {
 		}
 	}
 	return nil
+}
+
+// onlyReads tells a function body's SELECT that asks for a setting from one
+// that changes it.
+func onlyReads(q []byte) bool {
+	return len(q) > 6 && bytes.EqualFold(q[:6], []byte("SELECT")) && !bytes.Contains(bytes.ToLower(q), []byte("set_config"))
 }
 
 // variable looks at the name after "@", wherever the statement is cut. It is

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -62,6 +63,16 @@ var (
 	pgExtStmt    = regexp.MustCompile(`^CREATE EXTENSION IF NOT EXISTS (` + pgName + `) WITH SCHEMA (?:public|pg_catalog)$`)
 )
 
+var pgQuotedName = regexp.MustCompile(`"(?:[^"]|"")*"`)
+
+// pgInert says that outside quoted names nothing in q can open a text or a
+// comment. The administrator runs several of these as one script, and one that
+// opened something would make SQL out of a name in a later one.
+func pgInert(q []byte) bool {
+	bare := pgQuotedName.ReplaceAll(q, []byte("n"))
+	return !bytes.ContainsAny(bare, "'\"$\\;") && !bytes.Contains(bare, []byte("--")) && !bytes.Contains(bare, []byte("/*"))
+}
+
 // note keeps what the loading user needs help with. q is one statement that
 // ends where the scan now stands.
 func (s *sqlScan) note(q []byte) {
@@ -69,6 +80,13 @@ func (s *sqlScan) note(q []byte) {
 		return
 	}
 	a := sqlAside{from: s.start, to: s.at(), text: string(q)}
+	if pgSkipStmt.Match(q) {
+		s.aside = append(s.aside, a) // only blanked, never run
+		return
+	}
+	if !pgInert(q) {
+		return
+	}
 	if hit := pgOwnerStmt.FindSubmatch(q); hit != nil {
 		a.role = string(hit[1])
 	} else if hit := pgDefaultStmt.FindSubmatch(q); hit != nil {
@@ -76,7 +94,7 @@ func (s *sqlScan) note(q []byte) {
 	} else if hit := pgExtStmt.FindSubmatch(q); hit != nil {
 		s.extensions = append(s.extensions, sqlExtension{string(hit[1]), a.text})
 		return
-	} else if a.always = pgPublicStmt.Match(q); !a.always && !pgSkipStmt.Match(q) {
+	} else if a.always = pgPublicStmt.Match(q); !a.always {
 		return
 	}
 	s.aside = append(s.aside, a)

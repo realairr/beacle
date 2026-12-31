@@ -12,7 +12,7 @@
 - A dump that ends inside a function body is refused, and Temporary login ignores server addresses that could run a command.
 - A database restore now splits a PostgreSQL dump the way `psql` does, so a crafted file cannot hide a command from the check.
 - A PostgreSQL restore now loads the file as a new user with no rights outside the new database, and `psql` runs as `nobody`, so a function inside a backup no longer runs as the administrator. Your Beacle backups get all their owners back; in any other file, things an administrator owned stay with a `beacle_files_…` user. A backup with event triggers, C or other untrusted-language functions, or foreign servers may now fail to restore. The server has to let a new user sign in with a password; where it does not, only Beacle backups restore, as before.
-- A plugin's default address stays no permission after its settings are saved, installing a plugin that reads `/proc/self`, `/run` or `/dev` is marked dangerous, and the command Temporary login shows cannot carry a command from the server.
+- Three more ways a crafted file could hide a command from the restore check are closed, and a backup whose function reads the text encoding can be restored again.\n- A plugin's default address stays no permission after its settings are saved, installing a plugin that reads `/proc/self`, `/run` or `/dev` is marked dangerous, and the command Temporary login shows cannot carry a command from the server.
 
 ## 2.3.5 — 2026-12-26
 
