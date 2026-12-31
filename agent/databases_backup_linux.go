@@ -232,7 +232,7 @@ func (m *dbManager) backupDir(dir string) (string, error) {
 		return "", errors.New("the folder has to be a full path, like /mnt/backups")
 	}
 	dir = filepath.Clean(dir)
-	if m.cfg.DisableFiles && dir != shared.DBBackupDir {
+	if m.cfg.DisableFiles && dir != shared.DBBackupDir && dir != dbIncomingDir {
 		return "", errors.New("file access is disabled on this server; only " + shared.DBBackupDir + " can be used")
 	}
 	if dir == "/" {
@@ -777,7 +777,7 @@ type dbFile struct {
 	// databases it writes to by name (MySQL)
 	dbs  []string
 	meta *shared.DBBackup
-	// for a load without administrator rights (PostgreSQL)
+	// for a load without administrator rights
 	aside      []sqlAside
 	extensions []sqlExtension
 	// The checked file stays open, so what is loaded is what was checked even
@@ -1108,14 +1108,17 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err := e.pgCreateLike(target, like); err != nil {
 		return err
 	}
-	own, loader := m.records()[f.path] != "", pgLoaderPrefix+dbRandom(4)
+	own, loader := m.records()[f.path] != "", dbLoaderPrefix+dbRandom(4)
 	if err = m.mark(j, func(k *dbMark) { k.Loader = loader }); err == nil {
 		// Runs after the database is dropped, if it comes to that.
 		defer func() { _ = e.pgDropLoader(loader) }()
 		err = e.loadRestricted(ctx, j, f, target, loader, own)
-		// No fallback to the administrator when the server refuses a password
-		// for the new role (audit F-05): the restore fails with that reason.
-		// Loading as superuser stays a separate, explicit decision.
+		// shortcut: where the server takes no password from a new user (the
+		// RHEL default), an own backup still loads as the administrator. The
+		// owner's decision against audit F-05: without it no restore works there.
+		if own && errors.Is(err, errNoLogin) {
+			err = e.load(ctx, j, f, target)
+		}
 	}
 	if err != nil {
 		return errors.Join(err, e.pgDrop(target))
@@ -1263,12 +1266,27 @@ func (e *dbEngine) pgSwap(db, aside, target string) error {
 func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbFile, req shared.DBRestoreRequest) (err error) {
 	create := "CREATE DATABASE " + myIdent(req.Database)
 	drop := "DROP DATABASE IF EXISTS " + myIdent(req.Database) + ";"
+	asRoot := func(ctx context.Context, f *dbFile, db string) error { return e.load(ctx, j, f, db) }
+	load := asRoot
+	if m.records()[f.path] == "" {
+		name := dbLoaderPrefix + dbRandom(4)
+		if err := m.mark(j, func(k *dbMark) { k.Loader = name }); err != nil {
+			return err
+		}
+		// Runs last, when it is known what is left in the database.
+		defer func() { _ = e.myDropLoader(name) }()
+		as, err := e.myLoader(name)
+		if err != nil {
+			return err
+		}
+		load = func(ctx context.Context, f *dbFile, db string) error { return e.myLoadAs(ctx, j, as, f, db) }
+	}
 	if !req.Replace {
 		m.phase(j, "load")
 		if _, err := e.sql("", create+" CHARACTER SET utf8mb4;"); err != nil {
 			return err
 		}
-		if err := e.load(ctx, j, f, req.Database); err != nil {
+		if err := load(ctx, f, req.Database); err != nil {
 			_, dropErr := e.sql("", drop)
 			return errors.Join(err, dropErr)
 		}
@@ -1290,7 +1308,7 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		if _, err := e.sql("", "CREATE DATABASE "+myIdent(trial)+";"); err != nil {
 			return err
 		}
-		err = e.load(ctx, j, f, trial)
+		err = load(ctx, f, trial)
 		_, dropErr := e.sql("", "DROP DATABASE IF EXISTS "+myIdent(trial)+";")
 		if err = errors.Join(err, dropErr); err != nil {
 			return fmt.Errorf("nothing was replaced: %w", err)
@@ -1310,14 +1328,14 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		return fmt.Errorf("nothing was replaced: %w", err)
 	}
 	m.phase(j, "swap")
-	fill := func(ctx context.Context, f *dbFile) error {
+	fill := func(ctx context.Context, f *dbFile, load func(context.Context, *dbFile, string) error) error {
 		if _, err := e.sql("", drop+create); err != nil {
 			return err
 		}
-		return e.load(ctx, j, f, req.Database)
+		return load(ctx, f, req.Database)
 	}
-	if err := fill(ctx, f); err != nil {
-		if back := fill(context.Background(), &dbFile{path: safe.Path}); back != nil {
+	if err := fill(ctx, f, load); err != nil {
+		if back := fill(context.Background(), &dbFile{path: safe.Path}, asRoot); back != nil {
 			return fmt.Errorf("the restore failed (%w) and putting the old state back failed too (%w); it is in the safety copy %s", err, back, safe.Path)
 		}
 		return fmt.Errorf("the restore failed, so the old state was put back from the safety copy: %w", err)
@@ -1347,6 +1365,7 @@ func (e *dbEngine) myAccounts(db string) ([][]string, error) {
 	users, err := e.sql("", `SELECT quote(u.user), quote(u.host),
  'Y' IN (u.insert_priv, u.update_priv, u.delete_priv, u.create_priv, u.drop_priv, u.alter_priv)`+args+`,
  u.user <> '' AND u.host <> '' AND concat(u.user, '@', u.host) <> current_user() AND NOT `+locked+`
+ AND left(u.user, `+strconv.Itoa(len(dbLoaderPrefix))+`) <> '`+dbLoaderPrefix+`'
  AND u.user <> 'debian-sys-maint' AND u.user NOT LIKE 'mysql.%' AND u.user NOT LIKE 'mariadb.%'
  FROM mysql.user u;`)
 	if err != nil {
@@ -1613,8 +1632,12 @@ func (m *dbManager) undo(file string, k dbMark) {
 				_, err = e.sql("", "DROP DATABASE IF EXISTS "+myIdent(k.Trial)+";")
 			}
 		}
-		if err == nil && strings.HasPrefix(k.Loader, pgLoaderPrefix) {
-			err = e.pgDropLoader(k.Loader)
+		if err == nil && strings.HasPrefix(k.Loader, dbLoaderPrefix) {
+			if e.Kind == shared.DBPostgres {
+				err = e.pgDropLoader(k.Loader)
+			} else {
+				err = e.myDropLoader(k.Loader)
+			}
 		}
 		if err == nil && len(k.Accounts) > 0 {
 			_, err = e.sql("", myLock(k.Accounts, "UNLOCK"))

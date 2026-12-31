@@ -10,8 +10,12 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"beacle/shared"
 )
 
+// The MySQL part is at the end.
+//
 // A PostgreSQL restore does not load the file as the administrator: a backup
 // holds the functions of whoever could write to the database, and some of them
 // run while the data goes in. It is loaded by a new user that owns the new
@@ -133,7 +137,7 @@ const pgPlainRoles = `SELECT quote_ident(r.rolname) FROM pg_roles r WHERE NOT EX
  WHERE pg_has_role(r.oid, p.oid, 'MEMBER') AND (p.rolsuper OR p.rolcreaterole OR p.rolcreatedb OR p.rolreplication OR p.rolbypassrls
   OR (p.rolname ~ '^pg_' AND p.rolname <> 'pg_database_owner')));`
 
-const pgLoaderPrefix = "beacle_files_"
+const dbLoaderPrefix = "beacle_files_"
 
 // pgDropLoader takes the login away from the loading user and removes it,
 // unless the loaded database still has things only it owns.
@@ -220,5 +224,68 @@ func (e *dbEngine) loadRestricted(ctx context.Context, j *dbJob, f *dbFile, db, 
 		return nil
 	}
 	_, err = e.sql(db, script.String())
+	return err
+}
+
+// ----------------------------------------------------------- MariaDB, MySQL
+
+// A MySQL file Beacle did not make is loaded by a new user with rights on that
+// one database, because its triggers run while the data goes in. Views,
+// triggers, routines and events in it run as their DEFINER later on, so that
+// clause is blanked and they stay with the loading user, whose account is
+// locked. Beacle's own backups load as root: their definers come from the
+// server itself, and only an administrator could set those again.
+
+var (
+	myDefinerHead = regexp.MustCompile(`(?i)^(?:CREATE|ALTER)(?:\s+OR\s+REPLACE)?(?:\s+ALGORITHM\s*=\s*\w+)?\s*$`)
+	myDefiner     = regexp.MustCompile("(?i)^DEFINER\\s*=\\s*(?:" + myAnyName + "\\s*@\\s*" + myAnyName + "|CURRENT_USER(?:\\s*\\(\\s*\\))?)")
+)
+
+// definer sets a DEFINER clause aside. The scan has just read its first letter.
+// One it does not recognise stays, and the server refuses it to the loading user.
+func (s *sqlScan) definer() {
+	if inWord(s.last[1]) || !myDefinerHead.Match(s.stmt) {
+		return
+	}
+	b, _ := s.br.Peek(1024)
+	if hit := myDefiner.Find(append([]byte("D"), b...)); hit != nil {
+		from := s.at() - 1
+		s.aside = append(s.aside, sqlAside{from: from, to: from + int64(len(hit))})
+	}
+}
+
+func myLoaderUser(name string) string { return sqlText(name) + "@'localhost'" }
+
+// myLoader makes the loading user. The caller ends it with myDropLoader.
+func (e *dbEngine) myLoader(name string) (*dbEngine, error) {
+	as := *e
+	as.login = &dbLogin{user: name, password: newDBPassword()}
+	_, err := e.sql("", "CREATE USER "+myLoaderUser(name)+" IDENTIFIED BY "+sqlText(as.login.password)+";")
+	return &as, err
+}
+
+// myLoadAs loads f into db as the user of as.
+func (e *dbEngine) myLoadAs(ctx context.Context, j *dbJob, as *dbEngine, f *dbFile, db string) error {
+	if _, err := e.sql("", myGrant(db, as.login.user+"@localhost", shared.DBFull)); err != nil {
+		return err
+	}
+	if err := as.load(ctx, j, f, db); err != nil {
+		return fmt.Errorf("the file is loaded without administrator rights, and that failed: %w", err)
+	}
+	return nil
+}
+
+// myDropLoader removes the loading user, or only locks it when something in a
+// database runs as it: without its definer a view or trigger stops working.
+func (e *dbEngine) myDropLoader(name string) error {
+	// Servers too old to lock keep a password nobody knows.
+	_, _ = e.sql("", "ALTER USER "+myLoaderUser(name)+" ACCOUNT LOCK;")
+	is := " WHERE definer = " + sqlText(name+"@localhost") + ")"
+	rows, err := e.sql("", "SELECT (SELECT count(*) FROM information_schema.views"+is+" + (SELECT count(*) FROM information_schema.triggers"+is+
+		" + (SELECT count(*) FROM information_schema.routines"+is+" + (SELECT count(*) FROM information_schema.events"+is+";")
+	if err != nil || len(rows) != 1 || rows[0][0] != "0" {
+		return err
+	}
+	_, err = e.sql("", "DROP USER IF EXISTS "+myLoaderUser(name)+";")
 	return err
 }

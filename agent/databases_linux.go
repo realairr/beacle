@@ -33,7 +33,7 @@ import (
 type dbEngine struct {
 	shared.DBEngine
 	socket string   // system service: unix socket (MySQL) or its directory (PostgreSQL)
-	login  *dbLogin // set only to load a file as another user (PostgreSQL)
+	login  *dbLogin // set only to load a file as another user
 }
 
 type dbManager struct {
@@ -217,6 +217,9 @@ if [ "$bin" = client ]; then set -- "$(command -v mariadb || command -v mysql)" 
 else set -- "$(command -v mariadb-dump || command -v mysqldump)" "$@"; fi
 exec "$@"`
 
+// The same for the user a file is loaded as, whose password is in MYSQL_PWD.
+const mysqlLoaderInContainer = `exec "$(command -v mariadb || command -v mysql)" "$@"`
+
 // pgOwnNames makes Beacle's own queries, also after \connect, use only what
 // comes with PostgreSQL. Otherwise the owner of a database could put a function
 // of the same name in it and have the administrator run it.
@@ -232,13 +235,16 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 	if pg {
 		tool = map[string]string{"client": "psql", "dump": "pg_dump"}[tool]
 	}
-	if l := e.login; l != nil {
+	if l := e.login; l != nil && pg {
 		// Later options win over the ones for the administrator.
 		extra := []string{"-U", l.user}
 		if l.tcp {
 			extra = append(extra, "-h", "127.0.0.1")
 		}
 		args = append(extra, args...)
+	}
+	if !pg && e.login != nil {
+		return e.myLoaderCmd(ctx, args)
 	}
 	if e.Container != "" {
 		argv := []string{"exec", "-i"}
@@ -307,6 +313,31 @@ func (e *dbEngine) cmd(ctx context.Context, tool string, args ...string) (*exec.
 		}
 	}
 	return c, nil
+}
+
+// myLoaderCmd is the MySQL client as the user a file is loaded with, and as
+// nobody on the system, so neither side has an administrator's rights.
+func (e *dbEngine) myLoaderCmd(ctx context.Context, args []string) (*exec.Cmd, error) {
+	args = append([]string{"--user=" + e.login.user}, args...)
+	env := append(os.Environ(), "MYSQL_PWD="+e.login.password, "HOME=/")
+	if e.Container != "" {
+		c := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", "-u", "65534:65534", "-e", "MYSQL_PWD",
+			e.Container, "sh", "-c", mysqlLoaderInContainer, "sh"}, args...)...)
+		c.Env = append(os.Environ(), "MYSQL_PWD="+e.login.password)
+		return c, nil
+	}
+	for _, n := range []string{"mariadb", "mysql"} {
+		if bin, err := exec.LookPath(n); err == nil {
+			// An option file could name another user's password.
+			c := exec.CommandContext(ctx, bin, append([]string{"--no-defaults", "--socket=" + e.socket}, args...)...)
+			c.Dir, c.Env = "/", env
+			if os.Geteuid() == 0 {
+				c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+			}
+			return c, nil
+		}
+	}
+	return nil, errors.New("mariadb is not installed on this server")
 }
 
 func (e *dbEngine) clientArgs(db string) []string {
@@ -394,9 +425,7 @@ func (e *dbEngine) sql(db, script string) ([][]string, error) {
 // safe to quote and to put in a file name's place.
 var (
 	dbNewName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`)
-	// No $: pgGrant puts the name inside a $beacle$ quoted block, and a $beacle$
-	// in the name would end that block early (audit 9ffe86a F-07).
-	dbOldName = regexp.MustCompile("^[^\\x00-\\x1f\\\\'\"`/$]{1,64}$")
+	dbOldName = regexp.MustCompile("^[^\\x00-\\x1f\\\\'\"`/]{1,64}$")
 )
 
 func checkNewName(what, s string) error {

@@ -23,9 +23,8 @@ import (
 // It takes the kinds of statements pg_dump and mysqldump write, and catches
 // files made for something else than one database and commands for the client
 // program. It is no sandbox, what a trigger or function in the file does is
-// not looked at: that is why a PostgreSQL file Beacle did not make is loaded
-// without administrator rights (databases_loader_linux.go). A MySQL restore
-// still runs as root.
+// not looked at: that is why a file Beacle did not make is loaded without
+// administrator rights (databases_loader_linux.go).
 type sqlScan struct {
 	br *bufio.Reader
 	my bool
@@ -47,7 +46,7 @@ type sqlScan struct {
 	in       *nulReader
 	start    int64 // where in the file stmt began
 
-	// What a load without administrator rights needs (PostgreSQL).
+	// What a load without administrator rights needs.
 	aside      []sqlAside
 	extensions []sqlExtension
 
@@ -246,6 +245,9 @@ func (s *sqlScan) run(ctx context.Context) error {
 			}
 		case s.my && c == '@' && !s.next("@"):
 			s.variable()
+			s.keep(c)
+		case s.my && (c == 'D' || c == 'd') && s.next("efiner"):
+			s.definer()
 			s.keep(c)
 		default:
 			if !s.my && c == '(' {

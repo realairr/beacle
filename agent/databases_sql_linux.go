@@ -103,6 +103,9 @@ func grantRows(rows [][]string) []shared.DBGrant {
 // shortcut: tables made later by a role that owns nothing yet are not covered; set the access again then
 func pgGrant(db, usr, level string) string {
 	grants := ""
+	// Made up for the call: a name holding a fixed one would end the block
+	// early (audit 9ffe86a F-07).
+	quote := "$beacle_" + dbRandom(8) + "$"
 	switch level {
 	case shared.DBRead:
 		grants = `
@@ -132,7 +135,7 @@ func pgGrant(db, usr, level string) string {
 	return `BEGIN;
 REVOKE ALL ON DATABASE ` + pgIdent(db) + ` FROM ` + pgIdent(usr) + `;
 ` + connect + `
-DO $beacle$
+DO ` + quote + `
 DECLARE u name := ` + sqlText(usr) + `; s name; o name; owners name[];
 BEGIN
   SELECT array_agg(x ORDER BY first DESC, x) INTO owners FROM (
@@ -149,7 +152,7 @@ BEGIN
       EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', o, s, u);
     END LOOP;` + grants + `
   END LOOP;
-END $beacle$;
+END ` + quote + `;
 COMMIT;
 `
 }

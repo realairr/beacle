@@ -1167,7 +1167,7 @@ const _de = <String, String>{
   'dbStepBack': '{db} bekommt die Daten von {when}. Gleicher Name, gleiche Adresse, gleiche Benutzer.',
   'dbStepCopy': 'Beacle erstellt {copy} und füllt sie mit den Daten von {when}.',
   'dbStepUntouched': 'Alles andere läuft weiter. Deine Apps merken nichts.',
-  'dbTrustFile': 'Nur vertrauenswürdige Dateien wiederherstellen. PostgreSQL lädt sie ohne Administratorrechte, MariaDB und MySQL als Administrator.',
+  'dbTrustFile': 'Nur vertrauenswürdige Dateien wiederherstellen. Sie werden ohne Administratorrechte geladen, aber ihr Inhalt landet in deiner Datenbank.',
   'dbNewDbName': 'Name der neuen Datenbank',
   'dbFromFile': 'Aus Datei wiederherstellen',
   'dbWhereFile': 'Wo liegt die Datei',
