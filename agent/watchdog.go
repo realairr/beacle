@@ -72,13 +72,17 @@ func loadWatchdogConfig(cfg *Config) shared.WatchdogConfig {
 }
 
 func (w *watchdog) setConfig(cfg *Config, wc shared.WatchdogConfig) error {
-	// Every target gets the same check as a test send, before it is stored
-	// and used for alerts (agent audit #9).
+	// Every target gets the same check as a test send (agent audit #9). A bad
+	// one is left out; it must not take the alerts to the others with it.
+	good := []shared.WebhookTarget{}
 	for _, t := range wc.Webhooks {
 		if err := shared.ValidateWebhookTarget(t); err != nil {
-			return err
+			log.Printf("watchdog: a %s destination is left out: %v", t.Kind, err)
+			continue
 		}
+		good = append(good, t)
 	}
+	wc.Webhooks = good
 	data, err := json.MarshalIndent(wc, "", "  ")
 	if err != nil {
 		return err

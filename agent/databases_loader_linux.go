@@ -211,11 +211,6 @@ func (e *dbEngine) loadRestricted(ctx context.Context, j *dbJob, f *dbFile, db, 
 	}
 	var script strings.Builder
 	for _, a := range f.aside {
-		// Rights on the shared public schema come only from a backup this
-		// agent made; a foreign file keeps the cluster default (audit F-11).
-		if pgPublicStmt.MatchString(a.text) && !own {
-			continue
-		}
 		if a.always || a.role != "" && (own || plain[a.role]) {
 			script.WriteString(a.text + ";\n")
 		}

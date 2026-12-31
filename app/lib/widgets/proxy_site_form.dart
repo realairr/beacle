@@ -84,38 +84,6 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
     return up;
   }
 
-  // These values go straight into the Caddyfile text (audit L5). Anything that
-  // could add a line, a block or a quote is refused before the preview or the
-  // request is built.
-  static final _hostRe = RegExp(r'^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$');
-  static final _upstreamRe = RegExp(r'^[A-Za-z0-9.\-:\[\]_]+$');
-  static final _authUserRe = RegExp(r'^[A-Za-z0-9._@\-]+$');
-  static final _authHashRe = RegExp(r'^[A-Za-z0-9./$+=]+$');
-  static final _headerNameRe = RegExp(r'^[A-Za-z0-9-]+$');
-  static final _headerValueRe = RegExp(r'^[^\x00-\x1f\x7f"{}\\]*$');
-
-  /// Why the form cannot be turned into a site yet; null when it can.
-  String? get _problem {
-    if (_raw) return null;
-    final d = _domain.text.trim();
-    if (d.isNotEmpty && !_hostRe.hasMatch(d)) return 'Nieprawidłowa domena.';
-    final up = _normalizedUpstream;
-    if (up.isNotEmpty && !_upstreamRe.hasMatch(up)) return 'Nieprawidłowy adres upstream.';
-    final u = _authUser.text.trim();
-    final h = _authHash.text.trim();
-    if (u.isNotEmpty || h.isNotEmpty) {
-      if (!_authUserRe.hasMatch(u) || !_authHashRe.hasMatch(h)) {
-        return 'Nieprawidłowy użytkownik lub hash w basic auth.';
-      }
-    }
-    for (final e in _headers.entries) {
-      if (!_headerNameRe.hasMatch(e.key) || !_headerValueRe.hasMatch(e.value.toString())) {
-        return 'Nieprawidłowy nagłówek: ${e.key}.';
-      }
-    }
-    return null;
-  }
-
   bool get _valid => _raw
       ? _rawCtl.text.trim().isNotEmpty
       : _domain.text.trim().isNotEmpty && _upstream.text.trim().isNotEmpty;
@@ -123,8 +91,6 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
   /// Preview of what lands in the site file. Kept in step with the agent's
   /// renderer — this is the whole point of a GUI over a config file.
   String get _preview {
-    final problem = _problem;
-    if (problem != null) return '# $problem';
     final domain = _domain.text.trim().isEmpty ? '<domain>' : _domain.text.trim();
     final up = _normalizedUpstream.isEmpty ? '<upstream>' : _normalizedUpstream;
     final b = StringBuffer();
@@ -183,14 +149,6 @@ class _ProxySiteFormState extends State<_ProxySiteForm> {
           });
         }
       }
-      return;
-    }
-    final problem = _problem;
-    if (problem != null) {
-      setState(() {
-        _error = problem;
-        _busy = false;
-      });
       return;
     }
     final body = {

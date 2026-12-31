@@ -147,7 +147,7 @@ class ApiClient {
     // http(s) URL with no whitespace, quotes or shell metacharacters (audit L6).
     final safeBackend = RegExp(r'^https?://[A-Za-z0-9.\-:\[\]]+(/[A-Za-z0-9._\-]*)*$');
     if (!safeBackend.hasMatch(backend)) {
-      throw ApiException('Backend zwrócił nieprawidłowy adres publiczny.', 502);
+      throw ApiException('The backend returned an invalid public address.', 502);
     }
     // Always build from config.dart — never trust stale backend.exe install_command text.
     return vpsInstallCommand(backend);

@@ -15,7 +15,7 @@
 - Three more ways a crafted file could hide a command from the restore check are closed, and a backup whose function reads the text encoding can be restored again.
 - A plugin's default address stays no permission after its settings are saved, installing a plugin that reads `/proc/self`, `/run` or `/dev` is marked dangerous, and the command Temporary login shows cannot carry a command from the server.
 - A MariaDB or MySQL file Beacle did not make is now loaded by a new user with rights on that one database only, so a trigger inside it can no longer read or change other databases. Views, triggers, routines and events from it run with the rights of that locked `beacle_files_…` user; deleting it stops them from working. Beacle's own backups load as before. On MySQL 8 with the binary log on, a file with triggers or functions needs `log_bin_trust_function_creators` switched on.
-- An audit of the agent, panel, plugins and app closed more gaps: the MySQL restore check can no longer be passed with split comments or long statements, a stored file Beacle did not record is sent to another server as a foreign one, backups cannot go into system folders such as `/usr` or `/var/lib/beacle`, webhook and tunnel addresses are checked, request sizes are limited, and the proxy form checks its fields before saving.
+- An audit of the agent, panel, plugins and app closed more gaps: the MySQL restore check can no longer be passed with split comments or long statements, a stored file Beacle did not record is sent to another server as a foreign one, backups cannot go into system folders such as `/usr` or `/var/lib/beacle`, webhook and tunnel addresses are checked, and request sizes are limited.
 
 ## 2.3.5 — 2026-12-26
 

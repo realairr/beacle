@@ -448,14 +448,10 @@ func (s *Server) handleAgentProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			// Bodies are buffered whole, so cap them. File chunks are at most
-			// a few MiB by agent design; other routes get a generous cap.
-			limit := int64(16 << 20)
-			if strings.HasPrefix(rest, "fs/") {
-				limit = 4 << 20
-			}
+			// Bodies are buffered whole, so cap them. The largest is a 2 MiB
+			// text file, which JSON escapes can make several times longer.
 			var err error
-			bodyBytes, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+			bodyBytes, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
 			if err != nil {
 				writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
 				return

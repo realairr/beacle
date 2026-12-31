@@ -181,6 +181,10 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT CREATE, USAGE ON SCHEMA public
 			"(SELECT pg_get_userbyid(lomowner) FROM pg_largeobject_metadata WHERE oid = 12345), (SELECT count(*) FROM pg_default_acl);"); got != "2|1|t|shop|1" {
 			t.Fatalf("content: %s", got)
 		}
+		// The public schema is this database's own, so its rights come along.
+		if got := sql("copy", "SELECT has_schema_privilege('reporting','public','CREATE'), has_schema_privilege('shop','public','CREATE');"); got != "f|t" {
+			t.Fatalf("rights on public: %s", got)
+		}
 		noLogin()
 	}
 

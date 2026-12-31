@@ -460,6 +460,11 @@ func (s *sqlScan) end() error {
 		head := q
 		insert := len(q) > 6 && (bytes.EqualFold(q[:6], []byte("INSERT")) || bytes.EqualFold(q[:6], []byte("REPLAC")))
 		set := len(q) > 3 && bytes.EqualFold(q[:3], []byte("SET"))
+		// sqlKeep can cut a text in half; without its end it would not be
+		// taken for one, and a word in it would be read as a command.
+		if i := slices.IndexFunc(texts, func(t [2]int) bool { return t[1] >= sqlKeep }); long && i >= 0 {
+			head = q[:min(texts[i][0], len(q))]
+		}
 		if insert || set {
 			quotes := myQuotes
 			if s.noEscape {
