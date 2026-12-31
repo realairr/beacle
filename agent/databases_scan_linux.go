@@ -546,9 +546,12 @@ func (s *sqlScan) end() error {
 }
 
 // onlyReads tells a function body's SELECT that asks for a setting from one
-// that changes it.
+// that changes it. A U&"..." identifier or string can spell set_config with
+// unicode escapes, so any U& form counts as a possible change (audit F-13).
 func onlyReads(q []byte) bool {
-	return len(q) > 6 && bytes.EqualFold(q[:6], []byte("SELECT")) && !bytes.Contains(bytes.ToLower(q), []byte("set_config"))
+	low := bytes.ToLower(q)
+	return len(q) > 6 && bytes.EqualFold(q[:6], []byte("SELECT")) &&
+		!bytes.Contains(low, []byte("set_config")) && !bytes.Contains(low, []byte("u&"))
 }
 
 // variable looks at the name after "@", wherever the statement is cut. It is

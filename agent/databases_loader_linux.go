@@ -130,7 +130,7 @@ func (b *blankReader) Read(p []byte) (int, error) {
 // The users a file may hand things to: no superuser, nothing that makes users
 // or reads past row security, and no member of such a one or of a built-in role.
 const pgPlainRoles = `SELECT quote_ident(r.rolname) FROM pg_roles r WHERE NOT EXISTS (SELECT 1 FROM pg_roles p
- WHERE pg_has_role(r.oid, p.oid, 'MEMBER') AND (p.rolsuper OR p.rolcreaterole OR p.rolreplication OR p.rolbypassrls
+ WHERE pg_has_role(r.oid, p.oid, 'MEMBER') AND (p.rolsuper OR p.rolcreaterole OR p.rolcreatedb OR p.rolreplication OR p.rolbypassrls
   OR (p.rolname ~ '^pg_' AND p.rolname <> 'pg_database_owner')));`
 
 const pgLoaderPrefix = "beacle_files_"
@@ -207,6 +207,11 @@ func (e *dbEngine) loadRestricted(ctx context.Context, j *dbJob, f *dbFile, db, 
 	}
 	var script strings.Builder
 	for _, a := range f.aside {
+		// Rights on the shared public schema come only from a backup this
+		// agent made; a foreign file keeps the cluster default (audit F-11).
+		if pgPublicStmt.MatchString(a.text) && !own {
+			continue
+		}
 		if a.always || a.role != "" && (own || plain[a.role]) {
 			script.WriteString(a.text + ";\n")
 		}

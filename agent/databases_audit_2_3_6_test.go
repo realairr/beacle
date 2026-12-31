@@ -22,3 +22,13 @@ func TestPgQuotedKeepsDoubledQuotesInOneName(t *testing.T) {
 		t.Fatalf("quoted name split: got %q, want %q", got, want)
 	}
 }
+
+// Audit 2.3.6 F-13: a unicode-escaped set_config must not pass as a plain read.
+func TestOnlyReadsRefusesUnicodeEscapes(t *testing.T) {
+	if onlyReads([]byte(`SELECT U&'\0073et_config'('x', 'y', false)`)) {
+		t.Fatal("U& escape treated as read-only")
+	}
+	if !onlyReads([]byte(`SELECT 1 + 2`)) {
+		t.Fatal("plain SELECT refused")
+	}
+}

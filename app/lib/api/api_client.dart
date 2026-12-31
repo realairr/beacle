@@ -116,7 +116,7 @@ class ApiClient {
       ConnectivityProbe.fromJson(await post('/api/connectivity/probe', body: {'host': host}));
 
   Future<String> wireGuardInstallCommand(String vpsId) async {
-    final r = (await get('/api/vps/$vpsId/wireguard/install')) as Map;
+    final r = (await get('/api/vps/${Uri.encodeComponent(vpsId)}/wireguard/install')) as Map;
     return (r['install_command'] as String? ?? '').trim();
   }
 
@@ -124,18 +124,18 @@ class ApiClient {
       WgStatus.fromJson(await get('/api/wireguard/status') as Map<String, dynamic>);
 
   Future<Map<String, dynamic>> migrateWireGuard(String vpsId, {String publicIp = '', int wgPort = 0}) async =>
-      (await post('/api/vps/$vpsId/wireguard/migrate', body: {
+      (await post('/api/vps/${Uri.encodeComponent(vpsId)}/wireguard/migrate', body: {
         if (publicIp.isNotEmpty) 'public_ip': publicIp,
         if (wgPort > 0) 'wg_port': wgPort,
       })) as Map<String, dynamic>;
 
   Future<Vps> switchBackTailscale(String vpsId) async =>
-      Vps.fromJson(await post('/api/vps/$vpsId/wireguard/switch-tailscale') as Map<String, dynamic>);
+      Vps.fromJson(await post('/api/vps/${Uri.encodeComponent(vpsId)}/wireguard/switch-tailscale') as Map<String, dynamic>);
 
   /// How the agent itself reaches the panel: `transport`, and `pending`
   /// while a switch to WireGuard is still on trial.
   Future<Map<String, dynamic>> transportStatus(String vpsId) async =>
-      (await get('/api/vps/$vpsId/agent/transport/status')) as Map<String, dynamic>;
+      (await get('/api/vps/${Uri.encodeComponent(vpsId)}/agent/transport/status')) as Map<String, dynamic>;
 
   Future<String> installCommand() async {
     final r = (await get('/api/install-command')) as Map;
@@ -156,13 +156,13 @@ class ApiClient {
   Future<List<Vps>> listVps() async =>
       ((await get('/api/vps')) as List? ?? []).map((e) => Vps.fromJson(e)).toList();
 
-  Future<void> deleteVps(String id) => delete('/api/vps/$id');
+  Future<void> deleteVps(String id) => delete('/api/vps/${Uri.encodeComponent(id)}');
 
   Future<Vps> updateVps(String id, Map<String, dynamic> fields) async =>
-      Vps.fromJson(await _req('PATCH', '/api/vps/$id', body: fields));
+      Vps.fromJson(await _req('PATCH', '/api/vps/${Uri.encodeComponent(id)}', body: fields));
 
   Future<VpsSnapshot> snapshot(String id) async =>
-      VpsSnapshot.fromJson(await get('/api/vps/$id'));
+      VpsSnapshot.fromJson(await get('/api/vps/${Uri.encodeComponent(id)}'));
 
   Future<Map<String, dynamic>> overview() async =>
       (await get('/api/overview')) as Map<String, dynamic>;
@@ -170,7 +170,7 @@ class ApiClient {
   Future<List<Alert>> alerts() async =>
       ((await get('/api/alerts')) as List? ?? []).map((e) => Alert.fromJson(e)).toList();
 
-  Future<void> resolveAlert(String id) => post('/api/alerts/$id/resolve');
+  Future<void> resolveAlert(String id) => post('/api/alerts/${Uri.encodeComponent(id)}/resolve');
 
   Future<WebhooksConfig> getWebhooks() async =>
       WebhooksConfig.fromJson(await get('/api/webhooks'));
@@ -203,16 +203,16 @@ class ApiClient {
   Future<VpsLink> createLink(String from, String to) async =>
       VpsLink.fromJson(await post('/api/links', body: {'from_vps_id': from, 'to_vps_id': to}));
 
-  Future<void> deleteLink(String id) => delete('/api/links/$id');
+  Future<void> deleteLink(String id) => delete('/api/links/${Uri.encodeComponent(id)}');
 
-  String _a(String vpsId, String rest) => '/api/vps/$vpsId/agent/$rest';
+  String _a(String vpsId, String rest) => '/api/vps/${Uri.encodeComponent(vpsId)}/agent/$rest';
 
   Future<ShellCommandStatus> startShellCommand(String vpsId, String id, String command) async =>
-      ShellCommandStatus.fromJson(await _req('POST', _a(vpsId, 'system/command/$id'),
+      ShellCommandStatus.fromJson(await _req('POST', _a(vpsId, 'system/command/${Uri.encodeComponent(id)}'),
           body: {'command': command}, timeout: const Duration(seconds: 12)) as Map<String, dynamic>);
 
   Future<ShellCommandStatus> shellCommandStatus(String vpsId, String id) async =>
-      ShellCommandStatus.fromJson(await _req('GET', _a(vpsId, 'system/command/$id'),
+      ShellCommandStatus.fromJson(await _req('GET', _a(vpsId, 'system/command/${Uri.encodeComponent(id)}'),
           timeout: const Duration(seconds: 12)) as Map<String, dynamic>);
 
   Future<List<ProcessInfo>> processes(String vpsId) async =>
@@ -229,27 +229,27 @@ class ApiClient {
       PortInfo.fromJson(await get(_a(vpsId, 'system/ports/$port')));
 
   Future<void> dockerAction(String vpsId, String containerId, String action) =>
-      post(_a(vpsId, 'docker/containers/$containerId/$action'));
+      post(_a(vpsId, 'docker/containers/${Uri.encodeComponent(containerId)}/${Uri.encodeComponent(action)}'));
 
   Future<String> dockerLogs(String vpsId, String containerId, {int tail = 200}) async =>
-      ((await get(_a(vpsId, 'docker/containers/$containerId/logs?tail=$tail'))) as Map)['logs']
+      ((await get(_a(vpsId, 'docker/containers/${Uri.encodeComponent(containerId)}/logs?tail=$tail'))) as Map)['logs']
           as String? ??
       '';
 
   Future<ContainerStats> dockerStats(String vpsId, String containerId) async =>
-      ContainerStats.fromJson(await get(_a(vpsId, 'docker/containers/$containerId/stats')));
+      ContainerStats.fromJson(await get(_a(vpsId, 'docker/containers/${Uri.encodeComponent(containerId)}/stats')));
 
   /// Runs a one-shot shell command inside a container (no TTY).
   /// The agent caps execution at 30s; the client budget covers that plus proxy overhead.
   Future<DockerExecResult> dockerExec(String vpsId, String containerId, String command) async =>
-      DockerExecResult.fromJson(await _req('POST', _a(vpsId, 'docker/containers/$containerId/exec'),
+      DockerExecResult.fromJson(await _req('POST', _a(vpsId, 'docker/containers/${Uri.encodeComponent(containerId)}/exec'),
           body: {'command': command},
           timeout: const Duration(seconds: 45)) as Map<String, dynamic>);
 
   /// Compose lifecycle: restart | up (pull + up -d) | down | pull.
   /// Image pulls can take minutes, hence the long timeout.
   Future<String> composeAction(String vpsId, String project, String action) async =>
-      ((await _req('POST', _a(vpsId, 'docker/compose/$project/$action'),
+      ((await _req('POST', _a(vpsId, 'docker/compose/${Uri.encodeComponent(project)}/${Uri.encodeComponent(action)}'),
               timeout: const Duration(minutes: 6))) as Map)['output'] as String? ?? '';
 
   Future<PrunePreview> prunePreview(String vpsId) async =>
@@ -327,10 +327,10 @@ class ApiClient {
       RestoreResult.fromJson(await get(_a(vpsId, 'system/restore')));
 
   Future<void> systemdAction(String vpsId, String unit, String action) =>
-      post(_a(vpsId, 'services/systemd/$unit/$action'));
+      post(_a(vpsId, 'services/systemd/${Uri.encodeComponent(unit)}/${Uri.encodeComponent(action)}'));
 
   Future<String> systemdLogs(String vpsId, String unit, {int lines = 200}) async =>
-      ((await get(_a(vpsId, 'services/systemd/$unit/logs?lines=$lines'))) as Map)['logs']
+      ((await get(_a(vpsId, 'services/systemd/${Uri.encodeComponent(unit)}/logs?lines=$lines'))) as Map)['logs']
           as String? ??
       '';
 
@@ -349,7 +349,7 @@ class ApiClient {
   /// Stops, disables and removes a unit. Only units under /etc/systemd/system
   /// — the agent refuses anything shipped by the distribution.
   Future<void> systemdDelete(String vpsId, String unit) =>
-      delete(_a(vpsId, 'services/systemd/$unit'));
+      delete(_a(vpsId, 'services/systemd/${Uri.encodeComponent(unit)}'));
 
   Future<List<ScreenSession>> screenSessions(String vpsId) async =>
       ((await get(_a(vpsId, 'services/screen'))) as List? ?? [])
@@ -360,15 +360,15 @@ class ApiClient {
       post(_a(vpsId, 'services/screen'), body: {'name': name, 'dir': dir, 'command': command});
 
   Future<void> screenStop(String vpsId, String name) =>
-      post(_a(vpsId, 'services/screen/$name/stop'));
+      post(_a(vpsId, 'services/screen/${Uri.encodeComponent(name)}/stop'));
 
   /// Removes the session itself, unlike [screenStop] which only interrupts
   /// what is running inside it.
   Future<void> screenKill(String vpsId, String name) =>
-      delete(_a(vpsId, 'services/screen/$name'));
+      delete(_a(vpsId, 'services/screen/${Uri.encodeComponent(name)}'));
 
   Future<String> screenLogs(String vpsId, String name) async =>
-      ((await get(_a(vpsId, 'services/screen/$name/logs'))) as Map)['logs'] as String? ?? '';
+      ((await get(_a(vpsId, 'services/screen/${Uri.encodeComponent(name)}/logs'))) as Map)['logs'] as String? ?? '';
 
   /// Recorded metric history for one server. [hours] looks back from now;
   /// [from]/[to] pin an explicit window for scrolling to a particular night.
@@ -388,7 +388,7 @@ class ApiClient {
       q.add('hours=$hours');
     }
     return MetricHistory.fromJson(
-        await get('/api/vps/$vpsId/history?${q.join('&')}') as Map<String, dynamic>);
+        await get('/api/vps/${Uri.encodeComponent(vpsId)}/history?${q.join('&')}') as Map<String, dynamic>);
   }
 
   Future<List<NohupJob>> nohupJobs(String vpsId) async =>
@@ -402,10 +402,10 @@ class ApiClient {
           body: {'name': name, 'dir': dir, 'command': command}) as Map<String, dynamic>);
 
   Future<void> nohupStop(String vpsId, String name) =>
-      delete(_a(vpsId, 'services/nohup/$name'));
+      delete(_a(vpsId, 'services/nohup/${Uri.encodeComponent(name)}'));
 
   Future<String> nohupLogs(String vpsId, String name) async =>
-      ((await get(_a(vpsId, 'services/nohup/$name/logs'))) as Map)['logs'] as String? ?? '';
+      ((await get(_a(vpsId, 'services/nohup/${Uri.encodeComponent(name)}/logs'))) as Map)['logs'] as String? ?? '';
 
   Future<FsListing> listDir(String vpsId, String path) async =>
       FsListing.fromJson(await get(_a(vpsId, 'fs/list?path=${Uri.encodeQueryComponent(path)}')));
@@ -428,10 +428,10 @@ class ApiClient {
   /// Saves a new host ([id] null) or edits one. On an edit an empty secret
   /// keeps the saved one.
   Future<SshHost> saveSshHost(String? id, Map<String, Object?> body) async => SshHost.fromJson(
-      (id == null ? await post('/api/ssh/hosts', body: body) : await put('/api/ssh/hosts/$id', body: body))
+      (id == null ? await post('/api/ssh/hosts', body: body) : await put('/api/ssh/hosts/${Uri.encodeComponent(id)}', body: body))
           as Map<String, dynamic>);
 
-  Future<void> deleteSshHost(String id) async => delete('/api/ssh/hosts/$id');
+  Future<void> deleteSshHost(String id) async => delete('/api/ssh/hosts/${Uri.encodeComponent(id)}');
 
   Future<List<TempLogin>> tempLogins(String vpsId) async =>
       ((await get(_a(vpsId, 'ssh/temp-logins'))) as List? ?? [])
@@ -496,7 +496,7 @@ class ApiClient {
       ProxySite.fromJson(await post(_a(vpsId, 'proxy/sites'), body: req));
 
   Future<ProxySite> proxyUpdateSite(String vpsId, String siteId, Map<String, dynamic> req) async =>
-      ProxySite.fromJson(await put(_a(vpsId, 'proxy/sites/$siteId'), body: req));
+      ProxySite.fromJson(await put(_a(vpsId, 'proxy/sites/${Uri.encodeComponent(siteId)}'), body: req));
 
   /// Writes a site block verbatim. The id goes in the body: sites read out of
   /// the Caddyfile are identified as `caddyfile:<domain>`, which does not
@@ -505,7 +505,7 @@ class ApiClient {
       ProxySite.fromJson(await put(_a(vpsId, 'proxy/raw'), body: {'id': siteId, 'raw': raw}));
 
   Future<void> proxyDeleteSite(String vpsId, String siteId) =>
-      delete(_a(vpsId, 'proxy/sites/$siteId'));
+      delete(_a(vpsId, 'proxy/sites/${Uri.encodeComponent(siteId)}'));
 
   Future<void> proxyReload(String vpsId) => post(_a(vpsId, 'proxy/reload'));
 

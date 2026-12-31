@@ -62,7 +62,9 @@ var mysqlSockets = []string{"/run/mysqld/mysqld.sock", "/var/run/mysqld/mysqld.s
 // /tmp, only one made by a system account counts: any user could otherwise
 // pose as a database and be sent what Beacle runs.
 func isSocket(p string) bool {
-	st, err := os.Stat(p)
+	// Lstat: a link is not a socket, so a link to someone else's socket is
+	// refused (audit F-12).
+	st, err := os.Lstat(p)
 	if err != nil || st.Mode()&os.ModeSocket == 0 {
 		return false
 	}

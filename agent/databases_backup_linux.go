@@ -217,7 +217,8 @@ var (
 )
 
 func dbBadDir(dir string) bool {
-	return dir == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev", "/run", "/boot", "/etc"}, func(bad string) bool {
+	// Agent and system locations too (audit F-08).
+	return dir == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt/beacle-agent", "/var/lib/beacle"}, func(bad string) bool {
 		return dir == bad || strings.HasPrefix(dir, bad+"/")
 	})
 }
@@ -238,6 +239,22 @@ func (m *dbManager) backupDir(dir string) (string, error) {
 		return "", errors.New("choose a folder, not the whole disk")
 	}
 	if dbBadDir(dir) {
+		return "", fmt.Errorf("%s is not a place for backups", dir)
+	}
+	// Resolve links in the part that already exists before anything is
+	// created, so a link cannot send MkdirAll under a protected place (F-08).
+	anc := dir
+	for {
+		if _, err := os.Lstat(anc); err == nil || anc == "/" {
+			break
+		}
+		anc = filepath.Dir(anc)
+	}
+	realAnc, err := filepath.EvalSymlinks(anc)
+	if err != nil {
+		return "", err
+	}
+	if real := filepath.Join(realAnc, strings.TrimPrefix(dir, anc)); dbBadDir(realAnc) || dbBadDir(real) {
 		return "", fmt.Errorf("%s is not a place for backups", dir)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -536,7 +553,18 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+		// The timer may have dropped this announcement while the file was
+		// being made. Keep the file only if it is still announced (F-10).
+		m.mu.Lock()
+		if m.recv[token] != in {
+			m.mu.Unlock()
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+			fail(errors.New("the announcement has expired"))
+			return
+		}
 		in.f = f
+		m.mu.Unlock()
 		sum := sha256.New()
 		out := io.MultiWriter(&diskWriter{f: f}, sum)
 		ctl := http.NewResponseController(w)
@@ -565,6 +593,8 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 		m.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && in.f != nil:
+		// The description is small; a slow sender must not hold the handler (F-10).
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(dbReceiveIdle))
 		var b shared.DBBackup
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&b); err != nil {
 			fail(err)
@@ -713,7 +743,11 @@ func (m *dbManager) sendFile(to shared.DBSend) (shared.DBJob, error) {
 
 func (m *dbManager) sendStored(to shared.DBSend) (shared.DBJob, error) {
 	b, err := m.stored(to.Path)
-	if err != nil {
+	// Only a backup this agent recorded as its own goes out under its own
+	// description. Anything else, such as a file placed by hand with a .json
+	// next to it, is sent as a plain file, which the receiver keeps as foreign
+	// (audit F-04). The receiver trusts the name, so the name must say it.
+	if err != nil || m.records()[b.Path] != b.SHA256 || b.SHA256 == "" {
 		return m.sendFile(to)
 	}
 	return m.start("send-"+b.File, "send", b.Database, func(ctx context.Context, j *dbJob) error {
@@ -780,6 +814,24 @@ func (f *dbFile) open() (io.Reader, io.Closer, error) {
 		return gz, done, nil
 	}
 	return br, done, nil
+}
+
+// discardCtx reads r to the end, stopping as soon as ctx is done (audit F-09:
+// io.Copy here ignored a cancelled job until the whole file was read).
+func discardCtx(ctx context.Context, r io.Reader) error {
+	buf := make([]byte, 256<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := r.Read(buf)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // foreignName says a received file is one Beacle did not make. finishPart adds
@@ -850,7 +902,7 @@ func checkDBFile(ctx context.Context, p, kind string, count *atomic.Int64) (_ *d
 	}
 	if kind == "" {
 		// Only on its way to another server, which checks it as what it is for.
-		_, err = io.Copy(io.Discard, scan.br)
+		err = discardCtx(ctx, scan.br)
 	} else {
 		err = scan.run(ctx)
 	}
@@ -907,8 +959,13 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 	if !strings.HasPrefix(p, "/") {
 		return none, errors.New("the path to the file has to be a full path")
 	}
-	if m.cfg.DisableFiles && filepath.Dir(p) != shared.DBBackupDir && filepath.Dir(p) != dbIncomingDir {
-		return none, errors.New("file access is disabled on this server")
+	if m.cfg.DisableFiles {
+		// Check where the file really is, not the link name (audit F-12).
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil || (filepath.Dir(real) != shared.DBBackupDir && filepath.Dir(real) != dbIncomingDir) {
+			return none, errors.New("file access is disabled on this server")
+		}
+		p = real
 	}
 	if _, err := os.Stat(p); err != nil {
 		return none, err
@@ -1056,11 +1113,9 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		// Runs after the database is dropped, if it comes to that.
 		defer func() { _ = e.pgDropLoader(loader) }()
 		err = e.loadRestricted(ctx, j, f, target, loader, own)
-		// shortcut: where the server takes no password from a new user (the
-		// RHEL default), an own backup still loads as the administrator.
-		if own && errors.Is(err, errNoLogin) {
-			err = e.load(ctx, j, f, target)
-		}
+		// No fallback to the administrator when the server refuses a password
+		// for the new role (audit F-05): the restore fails with that reason.
+		// Loading as superuser stays a separate, explicit decision.
 	}
 	if err != nil {
 		return errors.Join(err, e.pgDrop(target))
