@@ -483,8 +483,8 @@ func (m *dbManager) records() map[string]string {
 	return out
 }
 
-// own says this server made the backup. Until 2.3.7 one that came from another
-// server was noted too, and its description still names that server.
+// own says this server made the backup. Early builds of 2.3.6 noted one that
+// came from another server too, and its description still names that server.
 func (m *dbManager) own(path string, meta *shared.DBBackup) bool {
 	return meta != nil && meta.SHA256 != "" && m.records()[path] == meta.SHA256 && meta.VPSID == m.cfg.VPSID
 }
