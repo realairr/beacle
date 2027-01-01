@@ -459,6 +459,7 @@ const _de = <String, String>{
   'whTelegramToken': 'Telegram-Bot-Token',
   'whChatId': 'Telegram-Chat-ID',
   'whTest': 'Test senden',
+  'whProblem': 'Hierhin gehen keine Benachrichtigungen: {why}',
   'whNtfyToken': 'ntfy-Zugriffstoken (optional, erfordert HTTPS)',
   'whDraft': 'Der Test nutzt die Eingaben. Für Alarme bitte speichern.',
   'whSaved': 'Im Panel gespeichert.',

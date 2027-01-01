@@ -459,6 +459,7 @@ const _pt = <String, String>{
   'whTelegramToken': 'Token do bot do Telegram',
   'whChatId': 'ID do chat do Telegram',
   'whTest': 'Enviar teste',
+  'whProblem': 'Não são enviados alertas para aqui: {why}',
   'whNtfyToken': 'Token de acesso ntfy (opcional, requer HTTPS)',
   'whDraft': 'O teste usa os dados inseridos. Salve para aplicar aos alertas.',
   'whSaved': 'Salvo no painel.',

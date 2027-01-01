@@ -459,6 +459,7 @@ const _en = <String, String>{
   'whTelegramToken': 'Telegram bot token',
   'whChatId': 'Telegram chat id',
   'whTest': 'Send test',
+  'whProblem': 'No alerts go here: {why}',
   'whNtfyToken': 'ntfy access token (optional, requires HTTPS)',
   'whDraft': 'The test uses these edits. Save to apply them to alerts.',
   'whSaved': 'Saved in the panel.',

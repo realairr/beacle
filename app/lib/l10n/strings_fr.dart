@@ -459,6 +459,7 @@ const _fr = <String, String>{
   'whTelegramToken': 'Jeton du bot Telegram',
   'whChatId': 'ID du chat Telegram',
   'whTest': 'Envoyer un test',
+  'whProblem': 'Aucune alerte n’est envoyée ici : {why}',
   'whNtfyToken': 'Jeton d’accès ntfy (facultatif, HTTPS requis)',
   'whDraft': 'Le test utilise les données saisies. Enregistrez pour les appliquer aux alertes.',
   'whSaved': 'Enregistré dans le panneau.',

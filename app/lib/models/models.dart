@@ -719,13 +719,17 @@ class RestoreResult {
 /// Telegram bot token plus chat id.
 class WebhookTarget {
   String id, kind, url, chatId, ntfyToken;
+
+  /// Why no alerts go to the saved address; empty when they do.
+  String problem = '';
   WebhookTarget({this.id = '', this.kind = 'discord', this.url = '', this.chatId = '', this.ntfyToken = ''});
   WebhookTarget.fromJson(Map<String, dynamic> j)
       : id = _s(j['id']),
         kind = _s(j['kind']),
         url = _s(j['url']),
         chatId = _s(j['chat_id']),
-        ntfyToken = _s(j['ntfy_token']);
+        ntfyToken = _s(j['ntfy_token']),
+        problem = _s(j['problem']);
   Map<String, dynamic> toJson() => {
         'id': id,
         'kind': kind,

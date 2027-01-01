@@ -61,7 +61,7 @@ func TestBadSiteOnRealCaddy(t *testing.T) {
 		bad.Domain = "b.example.com"
 		// Typed by hand.
 		raw, _ := os.ReadFile(a.sitePath(site.ID))
-		if _, err := a.UpdateSiteRaw(site.ID, "http://a.example.com {\n\tbasic_auth {\n\t\tu not-a-hash\n\t}\n}"); err == nil {
+		if _, err := a.UpdateSiteRaw(site.ID, a.dialect("http://a.example.com {\n\tbasic_auth {\n\t\tu not-a-hash\n\t}\n}")); err == nil {
 			t.Fatalf("%s: bad raw config kept", state)
 		}
 		if now, _ := os.ReadFile(a.sitePath(site.ID)); string(now) != string(raw) {

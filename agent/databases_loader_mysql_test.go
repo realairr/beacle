@@ -36,6 +36,25 @@ func TestDefinersAreBlanked(t *testing.T) {
 	}
 }
 
+func TestRenamedErrors(t *testing.T) {
+	const own = "ERROR 1054 (42S22) at line 171: Unknown column 'shop.t.a' in 'SELECT'\n"
+	for text, bad := range map[string]bool{
+		"--------------\nCREATE VIEW\n" + own:                                   false,
+		own + "ERROR 1146 (42S02) at line 9: Table 'trial.v' doesn't exist\n":   false,
+		"ERROR 1146 (42S02) at line 9: Table 'trial.v' doesn't exist\n":         true,
+		own + "ERROR 1064 (42000) at line 9: You have an error near 'shop.t'\n": true,
+		"ERROR 1054 (42S22) at line 1: Unknown column 'b' in 'INSERT INTO'\n":   true,
+	} {
+		r := renamedErrors{of: "'shop.", trial: "'trial."}
+		for i := range text {
+			_, _ = r.Write([]byte(text[i : i+1]))
+		}
+		if (r.bad != "") != bad {
+			t.Errorf("%q: %q", text, r.bad)
+		}
+	}
+}
+
 // What a replacement that goes wrong leaves behind. copy is a backup of a
 // database whose views and triggers belong to a loading user.
 func testMyReplace(t *testing.T, m *dbManager, e *dbEngine, sql func(string) string, copy string, wait func(shared.DBJob, error) shared.DBJob) {
@@ -286,6 +305,12 @@ CREATE DEFINER=shop@localhost SQL SECURITY DEFINER VIEW v AS SELECT a FROM t;`);
 	if got := definers("own_db"); got != "root@localhost shop@localhost" {
 		t.Fatalf("own definers: %s", got)
 	}
+	// Sent here by another server, the same file is a foreign one.
+	m.cfg.VPSID = "elsewhere"
+	if r := restore(j.Backup.Path, "own_db", true); r.Error != "" || definers("own_db") != "loader" {
+		t.Fatalf("received: %q, definers %s", r.Error, definers("own_db"))
+	}
+	m.cfg.VPSID = ""
 
 	// Beacle's backup of a database that came from somewhere else works under
 	// another name, also where its loading user does not exist.

@@ -41,7 +41,39 @@ class _State extends AppState {
   ApiClient get api => fake;
 }
 
+class _BrokenApi extends _Api {
+  @override
+  Future<WebhooksConfig> getWebhooks() async => WebhooksConfig.fromJson({
+        'targets': [
+          {'id': 'x', 'kind': 'discord', 'url': 'http://discord.com/x', 'problem': 'discord webhook needs HTTPS'}
+        ],
+      });
+}
+
+class _BrokenState extends AppState {
+  final fake = _BrokenApi();
+  @override
+  ApiClient get api => fake;
+}
+
 void main() {
+  testWidgets('A saved address nothing is sent to says so until it is edited', (tester) async {
+    tester.view.physicalSize = const Size(1024, 880);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ChangeNotifierProvider<AppState>.value(
+      value: _BrokenState()..language = AppLanguage.pl,
+      child: const BeacleMaterialApp(home: Scaffold(body: SettingsScreen())),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Powiadomienia'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('discord webhook needs HTTPS'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, 'https://discord.com/x');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('discord webhook needs HTTPS'), findsNothing);
+  });
+
   testWidgets('Test sends the current draft without saving it', (tester) async {
     tester.view.physicalSize = const Size(1024, 880);
     tester.view.devicePixelRatio = 1;

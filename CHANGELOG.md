@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 2.3.7 — 2027-01-01
 
 ### Security
 
 - `psql` runs a restored file with its own commands switched off (`\restrict`), where it is new enough to know that, so nothing the check of the file misses can start a program. The check itself refuses more spellings that some versions of `psql` read differently.
+- A backup that came from another server is loaded like any foreign file, without administrator rights, also one received before this version. Until now its name was enough to have it trusted, so a server someone broke into could have sent SQL that ran as the administrator here. Views, triggers and routines of a MariaDB or MySQL database moved this way now belong to a locked `beacle_files_…` user, AI agents may restore only backups made on the same server, and a PostgreSQL server that lets no new user sign in with a password cannot restore one.
 - A locked `beacle_files_…` user of MariaDB or MySQL loses its rights on a database that is deleted or replaced, and is removed when nothing needs it. Until now a new database with the same name was open to it.
 
 ### Fixed
@@ -13,6 +14,10 @@
 - A MariaDB or MySQL restore whose data is in, but where setting the rights fails, says so instead of putting the old data back.
 - A failed PostgreSQL restore no longer leaves the roles it made for the file.
 - A site from the proxy form that Caddy cannot load, for example with a bad password hash, is refused and the previous config put back. Until now it stayed on disk and the next Caddy restart took every site down.
+- A site with a password works on Caddy older than 2.8, such as the one in Ubuntu 24.04.
+- After Caddy 2.6 turned a config down, every later reload hung for a minute or more. Beacle now reloads Caddy directly and gets it out of that state.
+- Backups cannot go into the data folder of a database server that keeps it somewhere else than usual.
+- A notification address saved by an older version that alerts no longer go to says so in Settings.
 - Config typed by hand can be saved while Caddy is stopped, and checking it no longer creates access logs Caddy cannot write to.
 - A delete that is already dropping the database says it is too late to cancel, instead of agreeing and deleting anyway.
 - The proxy form no longer refuses a good site because of a variable only the Caddy service has, and two changes at once no longer get in each other's way.

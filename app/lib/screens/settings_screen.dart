@@ -1114,7 +1114,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
       setState(() {
         webhooks = w;
         if (replaceTargets || !whDirty) {
-          whEdit = w.targets.map((t) => WebhookTarget.fromJson(t.toJson())).toList();
+          whEdit = w.targets.map((t) => WebhookTarget.fromJson(t.toJson())..problem = t.problem).toList();
           whDirty = false;
         }
         whLoading = false;
@@ -1433,6 +1433,11 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
             ),
           ]),
           const SizedBox(height: 6),
+          if (t.problem.isNotEmpty) ...[
+            Text(context.l.f('whProblem', {'why': t.problem}),
+                style: TextStyle(fontSize: 12, color: BeacleColors.err)),
+            const SizedBox(height: 6),
+          ],
           Text(
               isTelegram
                   ? context.l.t('whTelegramToken')
@@ -1450,6 +1455,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
                 t.ntfyToken = '';
               }
               t.url = next;
+              t.problem = '';
             }),
             obscureText: t.kind != 'ntfy',
             autocorrect: false,

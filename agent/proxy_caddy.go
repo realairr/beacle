@@ -599,7 +599,17 @@ func (a *caddyAdapter) writeSite(m caddySiteMeta) error {
 			return fmt.Errorf("%s is already defined as another site; edit that one", m.Domain)
 		}
 	}
-	return a.swap(a.sitePath(m.ID), []byte(renderCaddySite(m)))
+	return a.swap(a.sitePath(m.ID), []byte(a.dialect(renderCaddySite(m))))
+}
+
+// dialect spells the password directive the way Caddy before 2.8 knows it.
+// Ubuntu 24.04 still ships 2.6.
+func (a *caddyAdapter) dialect(block string) string {
+	var major, minor int
+	if n, _ := fmt.Sscanf(strings.TrimPrefix(a.version(), "v"), "%d.%d", &major, &minor); n == 2 && major == 2 && minor < 8 {
+		return strings.Replace(block, "\n\tbasic_auth {\n", "\n\tbasicauth {\n", 1)
+	}
+	return block
 }
 
 // swap changes one config file, unless Caddy could not load the result. Caddy
@@ -674,9 +684,15 @@ func swapFile(path string, content []byte) (restore func() error, err error) {
 
 // runCaddy runs a command that must not hang the agent.
 func runCaddy(name string, args ...string) (string, error) {
+	return runCaddyEnv(nil, name, args...)
+}
+
+func runCaddyEnv(env []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -766,7 +782,7 @@ func (a *caddyAdapter) siteFromMetaSSL(m caddySiteMeta, ssl shared.SSLStatus) sh
 		Editable:        true,
 		Kind:            siteKindProxy,
 		SourceFile:      a.sitePath(m.ID),
-		RawConfig:       renderCaddyBlock(m),
+		RawConfig:       a.dialect(renderCaddyBlock(m)),
 		RedirectWWW:     m.RedirectWWW,
 		ForceHTTPS:      m.ForceHTTPS,
 		WebSocket:       m.WebSocket,
@@ -907,16 +923,35 @@ func (a *caddyAdapter) DeleteSite(id string) error {
 }
 
 func (a *caddyAdapter) Reload() error {
-	// prefer systemd reload; fallback to caddy reload
-	out, err := runCaddy("systemctl", "reload", "caddy")
+	// Not through systemd first: once Caddy 2.6 turns a config down, systemd
+	// waits forever for that reload to end. --force also ends such a wait.
+	out, err := runCaddyEnv(caddyServiceEnv(), "caddy", "reload", "--config", a.caddyfile, "--adapter", "caddyfile", "--force")
 	if err == nil {
 		return nil
 	}
-	out2, err := runCaddy("caddy", "reload", "--config", a.caddyfile, "--adapter", "caddyfile")
+	fault := caddyFault(out, err)
+	if strings.Contains(out, "caddy responded with error") {
+		return fmt.Errorf("reload failed: %s", fault)
+	}
+	out, err = runCaddy("systemctl", "reload", "caddy")
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("reload failed: %s / %s", out, caddyFault(out2, err))
+	return fmt.Errorf("reload failed: %s / %s", out, fault)
+}
+
+// caddyServiceEnv is the environment of the running service, whose variables
+// the config may use. Nil, the agent's own, when there is none to read.
+func caddyServiceEnv() []string {
+	pid, err := runCaddy("systemctl", "show", "-p", "MainPID", "--value", "caddy")
+	if err != nil || pid == "" || pid == "0" {
+		return nil
+	}
+	b, err := os.ReadFile("/proc/" + pid + "/environ")
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 }
 
 func (a *caddyAdapter) Validate() shared.ProxyValidateResult {

@@ -459,6 +459,7 @@ const _zh = <String, String>{
   'whTelegramToken': 'Telegram 机器人令牌',
   'whChatId': 'Telegram 聊天 ID',
   'whTest': '发送测试',
+  'whProblem': '此处不会收到警报：{why}',
   'whNtfyToken': 'ntfy 访问令牌（可选，需 HTTPS）',
   'whDraft': '测试使用当前输入。保存后才会应用于警报。',
   'whSaved': '已在面板中保存。',

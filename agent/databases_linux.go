@@ -32,6 +32,7 @@ import (
 
 type dbEngine struct {
 	shared.DBEngine
+	dataDir string // on this server, also for a container
 	socket string   // system service: unix socket (MySQL) or its directory (PostgreSQL)
 	login  *dbLogin // set only to load a file as another user
 }
@@ -43,6 +44,8 @@ type dbManager struct {
 	mu   sync.Mutex
 	jobs []*dbJob
 	recv map[string]*dbIncoming
+	// dataDirs are the data folders of the database servers found so far.
+	dataDirs []string
 }
 
 func newDBManager(cfg *Config) *dbManager {
@@ -164,7 +167,7 @@ func dockerDatabases(list []dockerInspect) []*dbEngine {
 		e.DataMount = "/var/lib/docker"
 		for _, mt := range c.Mounts {
 			if strings.HasPrefix(mt.Destination, data) {
-				e.DataMount = mt.Source
+				e.DataMount, e.dataDir = mt.Source, mt.Source
 			}
 		}
 		e.DataMount = mountOf(e.DataMount)
@@ -533,6 +536,7 @@ func (m *dbManager) overview() shared.DBOverview {
 			if err := e.summary(); err != nil {
 				e.Error = err.Error()
 			}
+			m.noteDataDir(e.dataDir)
 			out.Engines[i] = e.DBEngine
 		})
 	}
@@ -560,7 +564,7 @@ func (e *dbEngine) summary() error {
 	e.Version, _, _ = strings.Cut(e.Version, "-")
 	e.Version, _, _ = strings.Cut(e.Version, " ")
 	if e.Container == "" {
-		e.DataMount = mountOf(r[2])
+		e.DataMount, e.dataDir = mountOf(r[2]), r[2]
 		e.Exposure = "none"
 		if e.Kind == shared.DBMySQL {
 			e.Port = atoi(r[3])
@@ -582,6 +586,7 @@ func (m *dbManager) detail(e *dbEngine) (shared.DBDetail, error) {
 	if err := e.summary(); err != nil {
 		return d, err
 	}
+	m.noteDataDir(e.dataDir)
 	var err error
 	if e.Kind == shared.DBPostgres {
 		err = e.pgDetail(&d)

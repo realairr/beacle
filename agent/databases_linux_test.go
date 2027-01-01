@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -53,29 +55,29 @@ func TestCheckDBFile(t *testing.T) {
 		t.Fatalf("roles %s, kind %s", got, f.kind)
 	}
 	for name, text := range map[string]string{
-		"cut":         pgHead + "CREATE TABLE a(b int);\n",
-		"connect":     pgHead + "\\connect other\n" + pgTail,
-		"after row":   pgHead + long + "\n\\connect other\n" + pgTail,
-		"create db":   "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
-		"versioned":   "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
-		"use":         "INSERT INTO a VALUES (1);\nuse mysql;\n",
-		"custom":      "PGDMP\x01",
-		"cluster":     "--\n-- PostgreSQL database cluster dump\n--\n",
-		"empty":       "",
-		"indented":    "INSERT INTO a VALUES (1);\n  USE mysql;\n",
-		"commented":   "/* x */ USE `mysql`;\n",
-		"same line":   "SELECT 1; DROP DATABASE shop;\n",
-		"account":     "GRANT ALL ON *.* TO a@b;\n",
-		"after body":  "DELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 1; END ;;\nDELIMITER ;\nUSE x;\n",
-		"shell":       pgHead + "\\! id > /tmp/x\n" + pgTail,
-		"shell late":  pgHead + "SELECT 1 \\! id\n;\n" + pgTail,
-		"shell E":     pgHead + "SELECT E'\\'' \\! id ';\n" + pgTail,
-		"shell E2":    pgHead + "SELECT E'a'\n'\\'' \\! id ';\n" + pgTail,
-		"shell cmt":   pgHead + "/* COPY t FROM stdin; */\n\\! id\n" + pgTail,
-		"program":     pgHead + "COPY t FROM PROGRAM 'id';\n" + pgTail,
-		"strings off": pgHead + "SET standard_conforming_strings=off;\nSELECT '\\'' \\! id ';\n" + pgTail,
-		"encoding":    pgHead + "SET client_encoding = 'GBK';\n" + pgTail,
-		"names":       pgHead + "SET NAMES 'SJIS';\n" + pgTail,
+		"cut":              pgHead + "CREATE TABLE a(b int);\n",
+		"connect":          pgHead + "\\connect other\n" + pgTail,
+		"after row":        pgHead + long + "\n\\connect other\n" + pgTail,
+		"create db":        "-- MySQL dump\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;\n-- Dump completed\n",
+		"versioned":        "-- MySQL dump\n/*!40000 DROP DATABASE IF EXISTS `x`*/;\n-- Dump completed\n",
+		"use":              "INSERT INTO a VALUES (1);\nuse mysql;\n",
+		"custom":           "PGDMP\x01",
+		"cluster":          "--\n-- PostgreSQL database cluster dump\n--\n",
+		"empty":            "",
+		"indented":         "INSERT INTO a VALUES (1);\n  USE mysql;\n",
+		"commented":        "/* x */ USE `mysql`;\n",
+		"same line":        "SELECT 1; DROP DATABASE shop;\n",
+		"account":          "GRANT ALL ON *.* TO a@b;\n",
+		"after body":       "DELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 1; END ;;\nDELIMITER ;\nUSE x;\n",
+		"shell":            pgHead + "\\! id > /tmp/x\n" + pgTail,
+		"shell late":       pgHead + "SELECT 1 \\! id\n;\n" + pgTail,
+		"shell E":          pgHead + "SELECT E'\\'' \\! id ';\n" + pgTail,
+		"shell E2":         pgHead + "SELECT E'a'\n'\\'' \\! id ';\n" + pgTail,
+		"shell cmt":        pgHead + "/* COPY t FROM stdin; */\n\\! id\n" + pgTail,
+		"program":          pgHead + "COPY t FROM PROGRAM 'id';\n" + pgTail,
+		"strings off":      pgHead + "SET standard_conforming_strings=off;\nSELECT '\\'' \\! id ';\n" + pgTail,
+		"encoding":         pgHead + "SET client_encoding = 'GBK';\n" + pgTail,
+		"names":            pgHead + "SET NAMES 'SJIS';\n" + pgTail,
 		"computed setting": pgHead + "SELECT pg_catalog.set_config('standard_conforming' || '_strings', 'off', false);\n" + pgTail,
 		"unicode setting":  pgHead + "SET U&\"\\0073tandard_conforming_strings\" = off;\n" + pgTail,
 		"dollar on number": pgHead + "ALTER TABLE t ALTER a SET DEFAULT 1$a$;\n\\! id\n$a$;\n" + pgTail,
@@ -84,48 +86,48 @@ func TestCheckDBFile(t *testing.T) {
 		"vertical tab":     pgHead + "SELECT\v1;\n" + pgTail,
 		"bare begin":       pgHead + "CREATE FUNCTION public.begin() RETURNS int LANGUAGE sql AS 'SELECT 1';\nCOPY t FROM stdin;\n\\! id\n\\.\n" + pgTail,
 		"begin in atomic":  pgHead + "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS begin; END;\nCOPY t FROM stdin;\n\\! id\n\\.\n" + pgTail,
-		"set_config":  pgHead + "SELECT set_config('standard_conforming_strings', 'off', false);\n" + pgTail,
-		"copy out":    pgHead + "COPY (SELECT i FROM stdin) TO STDOUT;\n\\! id\n\\.\n" + pgTail,
-		"open text":   pgHead + "SELECT 'abc\n" + pgTail,
-		"do block":    pgHead + "DO $$ BEGIN PERFORM 1; END $$;\n" + pgTail,
-		"copy file":   pgHead + "COPY t TO '/tmp/x';\n" + pgTail,
-		"query":       pgHead + "SELECT pg_read_file('/etc/passwd');\n" + pgTail,
-		"pg account":  pgHead + "CREATE ROLE x SUPERUSER;\n" + pgTail,
-		"after func":  pgHead + "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n SELECT 1;\nEND;\nDO $$ $$;\n" + pgTail,
-		"call":        "CALL p();\n",
-		"out file":    "SELECT 1 INTO OUTFILE '/tmp/x';\n",
-		"from select": "INSERT INTO t (a) SELECT load_file('/etc/passwd');\n",
-		"gtid":        "-- MySQL dump\nSET @@GLOBAL.GTID_PURGED='x';\n-- Dump completed\n",
-		"set list":    "SET @a = 1, GLOBAL general_log = 1;\n",
-		"prepared":    "SET @q = 'DROP DATABASE x';\nPREPARE s FROM @q;\n",
-		"statement":   "SET STATEMENT max_statement_time=1 FOR DROP DATABASE x;\n",
-		"dot line":    "SET @@global.\ngeneral_log = 1;\n",
-		"quote name":  "SET @`a'b` = 1, GLOBAL general_log = 1, @c = '';\n",
-		"analyze":     "ANALYZE TABLE mysql.user UPDATE HISTOGRAM ON x WITH 2 BUCKETS;\n",
-		"setval more": "SELECT SETVAL(`s`, 1, 0), load_file('/etc/passwd');\n",
-		"lo export":   pgHead + "SELECT pg_catalog.lo_export(1, '/tmp/x');\n" + pgTail,
-		"second call": pgHead + "SELECT pg_catalog.setval('s', 1), pg_catalog.lo_export(1, '/tmp/x');\n" + pgTail,
-		"atomic arg":  pgHead + "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\nCOPY t TO '/tmp/x';\n" + pgTail,
-		"long drop":   "DROP TABLE a," + strings.Repeat(" ", 200<<10) + "mysql.user;\n",
-		"mode second": "SET @a=1, sql_mode='NO_BACKSLASH_ESCAPES';\nSET @b='x\\', GLOBAL general_log=1, @c='';\n",
-		"mode concat": "SET sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
-		"mode var":    "SET @m='NO_BACKSLASH_ESCAPES';\nSET sql_mode=@m;\n",
-		"mode tick":   "SET `sql_mode`=CONCAT('a');\n",
-		"mode number": "SET sql_mode=1048576;\n",
-		"mode fake":   "SET @saved_sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\n",
-		"mode quoted": "SET @'saved_sql_mode'='x';\n",
-		"mode kept":   "SET sql_mode='NO_BACKSLASH_ESCAPES';\nSET @saved_sql_mode=@@sql_mode;\nSET sql_mode=@saved_sql_mode;\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
-		"mode select": "CREATE TABLE z AS SELECT @saved_sql_mode:=CONCAT('NO_BACKSLASH','_ESCAPES') x;\n",
-		"mode into":   "CREATE TABLE z AS SELECT 'x' INTO @`OLD_SQL_MODE`;\n",
-		"mode far":    "CREATE TABLE z AS SELECT " + strings.Repeat(" ", 200<<10) + "@saved_sql_mode:='x';\n",
-		"mode accent": "CREATE TABLE z AS SELECT @s\u00e1ved_sql_mode:='x';\n",
-		"mode slash":  "CREATE TABLE z AS SELECT @'\\saved_sql_mode':='x';\n",
-		"mode slash2": "CREATE TABLE z AS SELECT @\"saved_sq\\l_mode\":='x';\n",
-		"mode trig":   "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET @saved_sql_mode='x';\n",
-		"mode set":    "SET @saved_sq\u013a_mode:='x';\n",
-		"server":      "CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (HOST 'x');\n",
-		"membership":  pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
-		"role note":   pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
+		"set_config":       pgHead + "SELECT set_config('standard_conforming_strings', 'off', false);\n" + pgTail,
+		"copy out":         pgHead + "COPY (SELECT i FROM stdin) TO STDOUT;\n\\! id\n\\.\n" + pgTail,
+		"open text":        pgHead + "SELECT 'abc\n" + pgTail,
+		"do block":         pgHead + "DO $$ BEGIN PERFORM 1; END $$;\n" + pgTail,
+		"copy file":        pgHead + "COPY t TO '/tmp/x';\n" + pgTail,
+		"query":            pgHead + "SELECT pg_read_file('/etc/passwd');\n" + pgTail,
+		"pg account":       pgHead + "CREATE ROLE x SUPERUSER;\n" + pgTail,
+		"after func":       pgHead + "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n SELECT 1;\nEND;\nDO $$ $$;\n" + pgTail,
+		"call":             "CALL p();\n",
+		"out file":         "SELECT 1 INTO OUTFILE '/tmp/x';\n",
+		"from select":      "INSERT INTO t (a) SELECT load_file('/etc/passwd');\n",
+		"gtid":             "-- MySQL dump\nSET @@GLOBAL.GTID_PURGED='x';\n-- Dump completed\n",
+		"set list":         "SET @a = 1, GLOBAL general_log = 1;\n",
+		"prepared":         "SET @q = 'DROP DATABASE x';\nPREPARE s FROM @q;\n",
+		"statement":        "SET STATEMENT max_statement_time=1 FOR DROP DATABASE x;\n",
+		"dot line":         "SET @@global.\ngeneral_log = 1;\n",
+		"quote name":       "SET @`a'b` = 1, GLOBAL general_log = 1, @c = '';\n",
+		"analyze":          "ANALYZE TABLE mysql.user UPDATE HISTOGRAM ON x WITH 2 BUCKETS;\n",
+		"setval more":      "SELECT SETVAL(`s`, 1, 0), load_file('/etc/passwd');\n",
+		"lo export":        pgHead + "SELECT pg_catalog.lo_export(1, '/tmp/x');\n" + pgTail,
+		"second call":      pgHead + "SELECT pg_catalog.setval('s', 1), pg_catalog.lo_export(1, '/tmp/x');\n" + pgTail,
+		"atomic arg":       pgHead + "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\nCOPY t TO '/tmp/x';\n" + pgTail,
+		"long drop":        "DROP TABLE a," + strings.Repeat(" ", 200<<10) + "mysql.user;\n",
+		"mode second":      "SET @a=1, sql_mode='NO_BACKSLASH_ESCAPES';\nSET @b='x\\', GLOBAL general_log=1, @c='';\n",
+		"mode concat":      "SET sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
+		"mode var":         "SET @m='NO_BACKSLASH_ESCAPES';\nSET sql_mode=@m;\n",
+		"mode tick":        "SET `sql_mode`=CONCAT('a');\n",
+		"mode number":      "SET sql_mode=1048576;\n",
+		"mode fake":        "SET @saved_sql_mode=CONCAT('NO_BACKSLASH','_ESCAPES');\n",
+		"mode quoted":      "SET @'saved_sql_mode'='x';\n",
+		"mode kept":        "SET sql_mode='NO_BACKSLASH_ESCAPES';\nSET @saved_sql_mode=@@sql_mode;\nSET sql_mode=@saved_sql_mode;\nSET @b='x\\';\nDROP DATABASE o;\n# ';\n",
+		"mode select":      "CREATE TABLE z AS SELECT @saved_sql_mode:=CONCAT('NO_BACKSLASH','_ESCAPES') x;\n",
+		"mode into":        "CREATE TABLE z AS SELECT 'x' INTO @`OLD_SQL_MODE`;\n",
+		"mode far":         "CREATE TABLE z AS SELECT " + strings.Repeat(" ", 200<<10) + "@saved_sql_mode:='x';\n",
+		"mode accent":      "CREATE TABLE z AS SELECT @s\u00e1ved_sql_mode:='x';\n",
+		"mode slash":       "CREATE TABLE z AS SELECT @'\\saved_sql_mode':='x';\n",
+		"mode slash2":      "CREATE TABLE z AS SELECT @\"saved_sq\\l_mode\":='x';\n",
+		"mode trig":        "CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET @saved_sql_mode='x';\n",
+		"mode set":         "SET @saved_sq\u013a_mode:='x';\n",
+		"server":           "CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (HOST 'x');\n",
+		"membership":       pgHead + "GRANT pg_monitor TO shop;\n" + pgTail,
+		"role note":        pgHead + "COMMENT ON ROLE postgres IS 'x';\n" + pgTail,
 	} {
 		if _, err := checkText(t, "x.sql", shared.DBMySQL, text, false); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -318,10 +320,56 @@ func TestBackupRecordAndSockets(t *testing.T) {
 	}
 }
 
-func TestForeignName(t *testing.T) {
-	for file, want := range map[string]bool{"file_a.sql.gz": true, "file_a-2.sql.gz": true, "file_a_2026-12-26_1.sql.gz": false, "a.sql.gz": false} {
-		if foreignName(file, "a") != want {
-			t.Errorf("%s: %v", file, !want)
-		}
+// What another server sends is never this server's own backup, whatever it says.
+func TestReceivedIsNotOwn(t *testing.T) {
+	dir := t.TempDir()
+	m := &dbManager{cfg: &Config{path: filepath.Join(dir, "config"), VPSID: "here"}, recv: map[string]*dbIncoming{}}
+	in := &dbIncoming{from: "100.64.0.9", dir: dir, timer: time.NewTimer(time.Minute)}
+	m.recv["tok"] = in
+	send := func(method, body string) int {
+		r := httptest.NewRequest(method, shared.DBReceivePath+"tok", strings.NewReader(body))
+		r.RemoteAddr = "100.64.0.9:1"
+		w := httptest.NewRecorder()
+		m.receive(w, r)
+		return w.Code
+	}
+	sum := sha256.Sum256([]byte("x"))
+	if c := send("PUT", "x"); c != 204 {
+		t.Fatal(c)
+	}
+	if c := send("POST", `{"file":"shop_2026-01-01_120000.sql.gz","database":"shop","vps_id":"here","sha256":"`+hex.EncodeToString(sum[:])+`"}`); c != 200 {
+		t.Fatal(c)
+	}
+	p := filepath.Join(dir, "shop_2026-01-01_120000.sql.gz")
+	b, ok := readMeta(p)
+	if !ok || m.own(p, b) {
+		t.Fatalf("read %v, own %v", ok, m.own(p, b))
+	}
+	// One noted by an older version still names the server it is from.
+	m.record(p, b.SHA256)
+	if !m.own(p, b) {
+		t.Fatal("a backup made here is not own")
+	}
+	if b.VPSID = "there"; m.own(p, b) {
+		t.Fatal("an old note of a received backup counts")
+	}
+}
+
+func TestDataDirIsNoBackupDir(t *testing.T) {
+	dir := t.TempDir()
+	m := &dbManager{cfg: &Config{path: filepath.Join(dir, "config")}}
+	data := filepath.Join(dir, "mysql")
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.noteDataDir(data + "/")
+	if _, err := m.backupDir(data + "/backups"); err == nil {
+		t.Fatal("a folder in a database's data was taken")
+	}
+	if _, err := os.Stat(data + "/backups"); err == nil {
+		t.Fatal("and made")
+	}
+	if _, err := m.backupDir(dir + "/mysql-backups"); err != nil {
+		t.Fatal(err)
 	}
 }

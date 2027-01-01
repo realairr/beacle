@@ -628,8 +628,22 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetWebhooks(w http.ResponseWriter, r *http.Request) {
 	primary, secondary := s.webhooks.Elect()
 	pinP, pinS := s.webhooks.Pins()
+	// One saved by an older version may not pass today's check. The watchers
+	// leave it out, so say so instead of only logging it on the server.
+	type target struct {
+		shared.WebhookTarget
+		Problem string `json:"problem,omitempty"`
+	}
+	targets := []target{}
+	for _, t := range s.webhooks.Targets() {
+		out := target{WebhookTarget: t}
+		if err := shared.ValidateWebhookTarget(t); err != nil {
+			out.Problem = err.Error()
+		}
+		targets = append(targets, out)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"targets":          s.webhooks.Targets(),
+		"targets":          targets,
 		"primary":          primary,
 		"secondary":        secondary,
 		"pinned_primary":   pinP,

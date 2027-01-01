@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -228,6 +229,30 @@ func dbBadDir(dir string) bool {
 	})
 }
 
+// badDir also knows the data folders of the servers found here, wherever their
+// configuration puts them.
+func (m *dbManager) badDir(dir string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return dbBadDir(dir) || slices.ContainsFunc(m.dataDirs, func(bad string) bool {
+		return dir == bad || strings.HasPrefix(dir, bad+"/")
+	})
+}
+
+func (m *dbManager) noteDataDir(dir string) {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || real == "/" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range []string{filepath.Clean(dir), real} {
+		if !slices.Contains(m.dataDirs, d) {
+			m.dataDirs = append(m.dataDirs, d)
+		}
+	}
+}
+
 // backupDir checks and creates the directory a backup goes to.
 func (m *dbManager) backupDir(dir string) (string, error) {
 	if dir == "" {
@@ -243,7 +268,7 @@ func (m *dbManager) backupDir(dir string) (string, error) {
 	if dir == "/" {
 		return "", errors.New("choose a folder, not the whole disk")
 	}
-	if dbBadDir(dir) {
+	if m.badDir(dir) {
 		return "", fmt.Errorf("%s is not a place for backups", dir)
 	}
 	// Resolve links in the part that already exists before anything is
@@ -259,14 +284,14 @@ func (m *dbManager) backupDir(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if real := filepath.Join(realAnc, strings.TrimPrefix(dir, anc)); dbBadDir(realAnc) || dbBadDir(real) {
+	if real := filepath.Join(realAnc, strings.TrimPrefix(dir, anc)); m.badDir(realAnc) || m.badDir(real) {
 		return "", fmt.Errorf("%s is not a place for backups", dir)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	// A link must not lead to one of those either.
-	if real, err := filepath.EvalSymlinks(dir); err != nil || dbBadDir(real) {
+	if real, err := filepath.EvalSymlinks(dir); err != nil || m.badDir(real) {
 		return "", errors.Join(err, fmt.Errorf("%s is not a place for backups", dir))
 	}
 	if free, _ := diskFree(dir); free < dbKeepFree {
@@ -458,6 +483,12 @@ func (m *dbManager) records() map[string]string {
 	return out
 }
 
+// own says this server made the backup. Until 2.3.7 one that came from another
+// server was noted too, and its description still names that server.
+func (m *dbManager) own(path string, meta *shared.DBBackup) bool {
+	return meta != nil && meta.SHA256 != "" && m.records()[path] == meta.SHA256 && meta.VPSID == m.cfg.VPSID
+}
+
 // record notes a backup's checksum, or forgets it when sum is empty. A note
 // that cannot be written only means AI agents may not restore that backup.
 func (m *dbManager) record(path, sum string) {
@@ -613,10 +644,9 @@ func (m *dbManager) receive(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		// A file Beacle did not make stays one AI agents may not restore.
-		if !foreignName(b.File, b.Database) {
-			m.record(b.Path, b.SHA256)
-		}
+		// It gets no record: another server's word is not enough to load a file
+		// with administrator rights here.
+		m.record(b.Path, "")
 		in.timer.Stop()
 		in.f = nil
 		m.forget(token)
@@ -751,8 +781,8 @@ func (m *dbManager) sendStored(to shared.DBSend) (shared.DBJob, error) {
 	// Only a backup this agent recorded as its own goes out under its own
 	// description. Anything else, such as a file placed by hand with a .json
 	// next to it, is sent as a plain file, which the receiver keeps as foreign
-	// (audit F-04). The receiver trusts the name, so the name must say it.
-	if err != nil || m.records()[b.Path] != b.SHA256 || b.SHA256 == "" {
+	// (audit F-04).
+	if err != nil || !m.own(b.Path, b) {
 		return m.sendFile(to)
 	}
 	return m.start("send-"+b.File, "send", b.Database, func(ctx context.Context, j *dbJob) error {
@@ -782,6 +812,8 @@ type dbFile struct {
 	// databases it writes to by name (MySQL)
 	dbs  []string
 	meta *shared.DBBackup
+	// trialOf is the MySQL database this is for, when it is loaded into another.
+	trialOf string
 	// for a load without administrator rights
 	aside      []sqlAside
 	extensions []sqlExtension
@@ -837,16 +869,6 @@ func discardCtx(ctx context.Context, r io.Reader) error {
 			return err
 		}
 	}
-}
-
-// foreignName says a received file is one Beacle did not make. finishPart adds
-// "-2" and so on to a name that is taken.
-func foreignName(file, db string) bool {
-	rest, ok := strings.CutPrefix(file, "file_"+db)
-	rest, gz := strings.CutSuffix(rest, ".sql.gz")
-	n, numbered := strings.CutPrefix(rest, "-")
-	_, err := strconv.Atoi(n)
-	return ok && gz && (rest == "" || numbered && err == nil)
 }
 
 // check reads the whole file before anything is touched: that it unpacks, is
@@ -950,19 +972,70 @@ func (e *dbEngine) load(ctx context.Context, j *dbJob, f *dbFile, db string) err
 		// files, as root.
 		args = append(args, "--binary-mode", "--local-infile=0")
 	}
+	if f.trialOf != "" {
+		args = append(args, "--force") // renamedErrors decides what counts
+	}
 	c, err := e.cmd(ctx, "client", args...)
 	if err != nil {
 		return err
 	}
 	var stderr tail
 	c.Stdin, c.Stderr = io.TeeReader(r, countWriter{io.Discard, &j.bytes}), &stderr
-	if err := c.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	named := renamedErrors{of: "'" + f.trialOf + ".", trial: "'" + db + "."}
+	if f.trialOf != "" {
+		c.Stderr = io.MultiWriter(&stderr, &named)
+	}
+	err = c.Run()
+	if ctx.Err() != nil && err != nil {
+		return ctx.Err()
+	}
+	if named.bad != "" {
+		return errors.New(named.bad)
+	}
+	// Only the client's own "there were errors" may be about those views, not a
+	// file that broke off or a client that was killed.
+	var exit *exec.ExitError
+	if named.seen && errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
 		return stderr.err(err)
 	}
 	return nil
+}
+
+// renamedErrors reads what the MySQL client says during a trial load. MariaDB
+// writes some views with the name of their own database in front of the columns,
+// and those cannot be made in the trial database, only in the real one. bad is
+// the first error that is about anything else.
+type renamedErrors struct {
+	of, trial string
+	line      []byte
+	seen      bool
+	bad       string
+}
+
+func (r *renamedErrors) Write(p []byte) (int, error) {
+	for _, c := range p {
+		if c != '\n' {
+			if len(r.line) < 1024 {
+				r.line = append(r.line, c)
+			}
+			continue
+		}
+		l := string(r.line)
+		r.line = r.line[:0]
+		switch {
+		case !strings.HasPrefix(l, "ERROR ") || r.bad != "":
+		case strings.HasPrefix(l, "ERROR 1054 ") && strings.Contains(l, r.of):
+			r.seen = true
+		case r.seen && (strings.HasPrefix(l, "ERROR 1146 ") || strings.HasPrefix(l, "ERROR 1356 ")) && strings.Contains(l, r.trial):
+			// Another view that uses one of those.
+		default:
+			r.bad = l
+		}
+	}
+	return len(p), nil
 }
 
 func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DBJob, error) {
@@ -983,8 +1056,8 @@ func (m *dbManager) restore(e *dbEngine, req shared.DBRestoreRequest) (shared.DB
 		return none, err
 	}
 	if req.OwnOnly {
-		if b, err := m.stored(p); err != nil || b.SHA256 == "" || m.records()[p] != b.SHA256 {
-			return none, errors.New("AI agents restore only backups made and recorded by this version of Beacle; restore this file in the app")
+		if b, err := m.stored(p); err != nil || !m.own(p, b) {
+			return none, errors.New("AI agents restore only backups Beacle made on this server; restore this file in the app")
 		}
 	}
 	d, err := m.detail(e)
@@ -1131,7 +1204,7 @@ func (m *dbManager) pgRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	if err := e.pgCreateLike(target, like); err != nil {
 		return err
 	}
-	own, loader := m.records()[f.path] != "", dbLoaderPrefix+dbRandom(4)
+	own, loader := m.own(f.path, f.meta), dbLoaderPrefix+dbRandom(4)
 	if err = m.mark(j, func(k *dbMark) { k.Loader = loader }); err == nil {
 		// Runs after the database is dropped, if it comes to that.
 		defer func() { _ = e.pgDropLoader(loader) }()
@@ -1292,7 +1365,7 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 	create := "CREATE DATABASE " + myIdent(req.Database)
 	asRoot := func(ctx context.Context, f *dbFile, db string) error { return e.load(ctx, j, f, db) }
 	load, loader := asRoot, ""
-	if m.records()[f.path] == "" {
+	if !m.own(f.path, f.meta) {
 		loader = dbLoaderPrefix + dbRandom(4)
 		if err := m.mark(j, func(k *dbMark) { k.Loader = loader }); err != nil {
 			return err
@@ -1339,7 +1412,9 @@ func (m *dbManager) myRestore(ctx context.Context, j *dbJob, e *dbEngine, f *dbF
 		if _, err := e.sql("", "CREATE DATABASE "+myIdent(name)+";"); err != nil {
 			return err
 		}
-		err := load(ctx, f, name)
+		on := *f
+		on.trialOf = req.Database
+		err := load(ctx, &on, name)
 		if err == nil {
 			// While failing is still harmless.
 			err = e.myKeepLoaders(name, req.Database)
